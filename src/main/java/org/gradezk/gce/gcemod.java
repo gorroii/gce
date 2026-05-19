@@ -29,6 +29,8 @@ import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
+import org.gradezk.gce.AttachmentData.ClothesDataComponents;
+import org.gradezk.gce.Item.GCEItems;
 import org.slf4j.Logger;
 
 
@@ -43,7 +45,8 @@ public class gcemod {
         // Register the commonSetup method for modloading
         modEventBus.addListener(this::commonSetup);
 
-
+        ClothesDataComponents.register(modEventBus);
+        GCEItems.register(modEventBus);
 
 
     }

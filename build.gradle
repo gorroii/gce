@@ -10,6 +10,20 @@ group = mod_group_id
 
 repositories {
     mavenLocal()
+    repositories {
+        maven {
+            name = "CurseMaven"
+            url = "https://www.cursemaven.com"
+        }
+        maven {
+            name = "NeoForged"
+            url = "https://maven.neoforged.net/releases"
+        }
+        maven {
+            name = "ModMaven"
+            url = "https://modmaven.dev"
+        }
+    }
 }
 
 base {
@@ -96,6 +110,7 @@ sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 
 dependencies {
+    implementation "curse.maven:ldlib-626676:8108634"
     // Example mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
