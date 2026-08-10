@@ -23,7 +23,12 @@ repositories {
             name = "ModMaven"
             url = "https://modmaven.dev"
         }
+        maven { url = "https://maven.firstdark.dev/snapshots" }
+        maven {
+            url "https://maven.sighs.cc/repository/maven-public/"
+        }
     }
+
 }
 
 base {
@@ -110,7 +115,9 @@ sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 
 dependencies {
-    implementation "curse.maven:ldlib-626676:8108634"
+    implementation 'com.sighs:ApricityUI-neoforge-1.21.1:1.2.1'
+
+    //implementation("com.lowdragmc.ldlib2:ldlib2-neoforge-${minecraft_version}:${ldlib2_version}:all")
     // Example mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
