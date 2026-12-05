@@ -1,0 +1,184 @@
+package org.gradezk.gce.Client.UI.editor.tabs;
+
+import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.ColorSelector;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
+import dev.vfyjxf.taffy.style.AlignItems;
+import dev.vfyjxf.taffy.style.FlexDirection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import org.gradezk.gce.AttachmentData.IEditor;
+import org.gradezk.gce.Client.UI.SkinToneSliderElement;
+import org.gradezk.gce.Client.UI.editor.EditorTextures;
+import org.gradezk.gce.Client.UI.editor.EditorWidgets;
+import org.gradezk.gce.Utils.ColorUtils;
+import org.gradezk.gce.api.editor.EditorTab;
+import org.gradezk.gce.api.editor.EditorTabContext;
+import org.gradezk.gce.gcemod;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Gender, skin tone and eye colour. */
+public final class BodyTab implements EditorTab {
+
+    private static final ResourceLocation ID =
+            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "body");
+
+    private Button maleButton;
+    private Button femaleButton;
+    private SkinToneSliderElement toneSlider;
+    private Label hexLabel;
+    private final List<UIElement> swatches = new ArrayList<>();
+    private final List<Integer> swatchColors = new ArrayList<>();
+
+    @Override
+    public ResourceLocation id() {
+        return ID;
+    }
+
+    @Override
+    public Component title() {
+        return Component.literal("BODY");
+    }
+
+    @Override
+    public ResourceLocation icon() {
+        return EditorTextures.ICON_BODY;
+    }
+
+    @Override
+    public int order() {
+        return 10;
+    }
+
+    @Override
+    public UIElement buildOptions(EditorTabContext ctx) {
+        var root = EditorWidgets.optionsRoot(10.0F);
+
+        var gender = EditorWidgets.section("GENDER / PRESENTATION");
+        var row = new UIElement().layout(layout -> {
+            layout.flexDirection(FlexDirection.ROW);
+            layout.gapAll(EditorWidgets.s(6.0F));
+        });
+        maleButton = genderCard("MALE", EditorTextures.ICON_MALE);
+        femaleButton = genderCard("FEMALE", EditorTextures.ICON_FEMALE);
+        maleButton.setOnClick(event -> {
+            ctx.apply(ctx.data().withGender("male"));
+            refresh(ctx.data());
+        });
+        femaleButton.setOnClick(event -> {
+            ctx.apply(ctx.data().withGender("female"));
+            refresh(ctx.data());
+        });
+        row.addChildren(maleButton, femaleButton);
+        gender.addChildren(row, EditorWidgets.label(
+                "Body model used by clothing layers and the preview.", EditorWidgets.TEXT_DIM, 6));
+        root.addChild(gender);
+
+        var skin = EditorWidgets.section("SKIN TONE");
+        toneSlider = new SkinToneSliderElement();
+        toneSlider.layout(layout -> {
+            layout.widthPercent(100);
+            layout.height(EditorWidgets.s(18.0F));
+        });
+        toneSlider.setColor(ctx.data().getSkinColor());
+        toneSlider.setOnChange(color -> {
+            ctx.apply(ctx.data().withSkinColor(color));
+            refreshSwatches(ctx.data());
+        });
+        skin.addChild(toneSlider);
+
+        hexLabel = EditorWidgets.label(ColorUtils.hex(ctx.data().getSkinColor()), EditorWidgets.TEXT, 6);
+        skin.addChild(hexLabel);
+
+        var grid = EditorWidgets.wrapGrid(4.0F);
+        for (int tone : SkinToneSliderElement.TONES) {
+            var swatch = new UIElement().layout(layout -> {
+                layout.width(EditorWidgets.s(24.0F));
+                layout.height(EditorWidgets.s(18.0F));
+            });
+            swatch.addEventListener(UIEvents.MOUSE_DOWN, event -> {
+                ctx.apply(ctx.data().withSkinColor(tone));
+                toneSlider.setColor(tone);
+                refreshSwatches(ctx.data());
+                event.stopPropagation();
+            });
+            swatches.add(swatch);
+            swatchColors.add(tone);
+            grid.addChild(swatch);
+        }
+        skin.addChild(grid);
+        root.addChild(skin);
+
+        var eyes = EditorWidgets.section("EYE COLOUR");
+        ColorSelector picker = EditorWidgets.colorPicker(
+                ctx.data().getEyeColor(),
+                color -> ctx.apply(ctx.data().withEyeColor(color)));
+        eyes.addChild(picker);
+        root.addChild(eyes);
+
+        refresh(ctx.data());
+        return root;
+    }
+
+    @Override
+    public List<Component> summary(IEditor data) {
+        return List.of(
+                Component.literal("Gender: " + (data.isMale() ? "Male" : "Female")),
+                Component.literal("Skin: " + ColorUtils.hex(data.getSkinColor())),
+                Component.literal("Eyes: " + ColorUtils.hex(data.getEyeColor()))
+        );
+    }
+
+    @Override
+    public Component description() {
+        return Component.literal("Shape the body your gear will sit on.");
+    }
+
+    @Override
+    public void refresh(IEditor data) {
+        EditorWidgets.setSelected(maleButton, data.isMale());
+        EditorWidgets.setSelected(femaleButton, data.isFemale());
+        if (hexLabel != null) {
+            hexLabel.setText(Component.literal(ColorUtils.hex(data.getSkinColor())));
+        }
+        refreshSwatches(data);
+    }
+
+    private void refreshSwatches(IEditor data) {
+        int current = data.getSkinColor() & 0xFFFFFF;
+        for (int i = 0; i < swatches.size(); i++) {
+            int color = swatchColors.get(i);
+            boolean selected = (color & 0xFFFFFF) == current;
+            swatches.get(i).style(style -> style.background(EditorWidgets.swatch(color, selected)));
+        }
+    }
+
+    /** Large icon card in the floating-HUD style: emblem above a caption. */
+    private static Button genderCard(String caption, ResourceLocation icon) {
+        var button = new Button().noText();
+        button.layout(layout -> {
+            layout.flex(1);
+            layout.height(EditorWidgets.s(62.0F));
+            layout.flexDirection(FlexDirection.COLUMN);
+            layout.alignItems(AlignItems.CENTER);
+            layout.justifyContent(dev.vfyjxf.taffy.style.AlignContent.CENTER);
+            layout.gapAll(EditorWidgets.s(4.0F));
+            layout.paddingAll(EditorWidgets.s(4.0F));
+        });
+        button.buttonStyle(style -> style
+                .baseTexture(EditorWidgets.outline(0x400A0C08, 0x26C9A55F, 4))
+                .hoverTexture(EditorWidgets.outline(0x800A0C08, 0x66C9A55F, 4))
+                .pressedTexture(EditorWidgets.outline(0xB30A0C08, 0x99C9A55F, 4)));
+        var iconElement = EditorWidgets.panel(EditorTextures.image(icon))
+                .layout(layout -> {
+                    layout.width(EditorWidgets.s(26.0F));
+                    layout.height(EditorWidgets.s(26.0F));
+                });
+        button.addChildren(iconElement, EditorWidgets.label(caption, EditorWidgets.TEXT, 6.4F));
+        return button;
+    }
+}

@@ -19,12 +19,16 @@ import org.gradezk.gce.Init.Blocks.DisplayBarBlock;
 
 public class DisplayBarRenderer implements BlockEntityRenderer<DisplayBarBlockEntity> {
 
-    /** Item center height: hangs below the bar (bar bottom is 1.625). */
-    static final float HANG_Y     = 1.1f;
-    static final int   SLOTS      = DisplayBarBlock.SLOT_COUNT;      // 6
-    static final float SLOT_W     = 1.0f / SLOTS;
-    /** Size of the rendered clothes on the bar. */
-    static final float ITEM_SCALE = 1f;
+    /** Bar underside in the LOWER block's frame (bar sits in the upper block: upper-bottom 10/16
+     *  is absolute 1.625). Garments hang so their TOP edge sits just below the rod. */
+    static final float BAR_BOTTOM_Y = (float) (DisplayBarBlock.BAR_UPPER_BOTTOM_Y + 1.0);   // 1.625
+    static final int   SLOTS       = DisplayBarBlock.SLOT_COUNT;      // 6
+    static final float SLOT_W      = 1.0f / SLOTS;
+    /** Garment size matches the slot width (1/6 block) so adjacent items don't overlap. */
+    static final float ITEM_SCALE  = 1f;
+    /** Garment centre so its TOP edge (visible edge of the sprite) is the rod underside:
+     *  top = HANG_Y + ITEM_SCALE/2 = 1.6, rod bottom = 1.625. */
+    static final float HANG_Y = BAR_BOTTOM_Y - ITEM_SCALE * 0.5f - 0.025f;
 
     public DisplayBarRenderer(BlockEntityRendererProvider.Context ctx) {}
 
@@ -33,23 +37,36 @@ public class DisplayBarRenderer implements BlockEntityRenderer<DisplayBarBlockEn
         return new AABB(blockEntity.getBlockPos()).expandTowards(0.0, 2.0, 0.0).inflate(1.0);
     }
 
-    /** Blockstate y-rotation for each facing (north=0, east=90, south=180, west=270). */
+    /**
+     * Yaw used as rotY(-yaw) in applyItemPose to ORIENT the garment (which way its flat
+     * face and width point). It never affects the slot position - that comes from
+     * facing.getClockWise() so it always matches slotAtHit().
+     * The blockstate maps the model so that model +X goes: NORTH->+X, EAST>-Z, SOUTH>-X,
+     * WEST->+Z; rotating the garment 90deg on top gives each facing a face with its flat
+     * side perpendicular to the bar, hanging face-out towards the bar's open side.
+     */
     static float yawFor(Direction facing) {
         return switch (facing) {
-            case EAST -> 90.0f;
+            case EAST -> -90.0f;
             case SOUTH -> 180.0f;
-            case WEST -> 270.0f;
+            case WEST -> 90.0f;
             default -> 0.0f;
         };
     }
 
-    /** Applies the local (block-origin) transform for the item hanging in a slot. Shared
-     *  by the item pass and the outline renderer so the halo always hugs the clothes. */
+    /** Applies the local (block-origin) transform for the garment hanging in a slot. Shared
+     *  by the item pass and the outline renderer so the halo always hugs the clothes.
+     *  The slot's CENTRE is placed by the same mapping slotAtHit() uses for clicking (the
+     *  bar's model +X axis = facing.getClockWise()), so draw, click and glow can never
+     *  disagree; yawFor only orients the garment, it never moves its centre. */
     static void applyItemPose(PoseStack pose, Direction facing, int slot) {
-        float x = (slot + 0.5f) * SLOT_W;
-        pose.translate(0.5f, HANG_Y, 0.5f);
+        Direction barAxis = facing.getClockWise();      // model +X = slot direction (matches click)
+        float x = (slot + 0.5f) * SLOT_W;               // slot centre on the model axis
+        float off = x - 0.5f;
+        float cx = 0.5f + barAxis.getStepX() * off;     // block-space centre
+        float cz = 0.5f + barAxis.getStepZ() * off;
+        pose.translate(cx, HANG_Y, cz);
         pose.mulPose(Axis.YP.rotationDegrees(-yawFor(facing)));
-        pose.translate(x - 0.5f, 0.0f, 0.0f);
         pose.mulPose(Axis.YP.rotationDegrees(90.0f));
         pose.scale(ITEM_SCALE, ITEM_SCALE, ITEM_SCALE);
     }
@@ -65,11 +82,13 @@ public class DisplayBarRenderer implements BlockEntityRenderer<DisplayBarBlockEn
             if (stack.isEmpty()) continue;
 
             pose.pushPose();
-            // The item model is a flat quad facing +Z (south); rotate +90deg around Y so
-            // it faces the model +X and stands perpendicular to the bar (which runs along X).
             applyItemPose(pose, facing, i);
-            // NONE = identity camera transform, so we fully control position/orientation here.
-            itemRenderer.renderStatic(stack, ItemDisplayContext.NONE,
+            // HEAD: renderStatic applies the item's display.head transform and, for
+            // neoforge:separate_transforms items, swaps in the head perspective model
+            // (white_shirt → white_shirt_bar, the hang-on-bar sprite). The outline
+            // renderer mirrors this chain via BakedModel.applyTransform so the glow
+            // hugs the exact same rendered geometry.
+            itemRenderer.renderStatic(stack, ItemDisplayContext.HEAD,
                     packedLight, packedOverlay, pose, buffer, be.getLevel(), i + 1);
             pose.popPose();
         }

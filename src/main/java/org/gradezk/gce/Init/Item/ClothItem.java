@@ -9,8 +9,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 
 import org.gradezk.gce.AttachmentData.GCEClothesSlot;
-
-import org.gradezk.gce.gcemod;
+import org.gradezk.gce.Utils.GceTextures;
 
 import java.util.List;
 
@@ -34,19 +33,10 @@ public class ClothItem extends Item implements Cloth {
 
         if (itemId == null) {
             // Fallback in case item isnt registered yet
-            return ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/entity/player/clothes/missing.png");
+            return GceTextures.missingClothing();
         }
 
-        String path = itemId.getPath();
-        String namespace = itemId.getNamespace();
-
-        if (slot.isGenderSpecific()) {
-            return ResourceLocation.fromNamespaceAndPath(namespace,
-                "textures/entity/player/clothes/" + gender + "/" + path + ".png");
-        } else {
-            return ResourceLocation.fromNamespaceAndPath(namespace,
-                "textures/entity/player/clothes/" + path + ".png");
-        }
+        return GceTextures.clothing(itemId, slot.isGenderSpecific(), gender);
     }
 
     @Override

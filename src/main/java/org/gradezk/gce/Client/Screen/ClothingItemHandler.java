@@ -1,15 +1,14 @@
 package org.gradezk.gce.Client.Screen;
 
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandlerModifiable;
-import net.neoforged.neoforge.network.PacketDistributor;
 import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.GCEClothesSlot;
 import org.gradezk.gce.AttachmentData.PlayerClothingData;
 import org.gradezk.gce.Init.Item.Cloth;
-import org.gradezk.gce.Network.Packets.RebuildSkinPacket;
-import org.gradezk.gce.Network.Packets.SyncClothingPacket;
+import org.gradezk.gce.Network.ServerSync;
 import org.jetbrains.annotations.NotNull;
 
 public class ClothingItemHandler implements IItemHandlerModifiable {
@@ -76,17 +75,10 @@ public class ClothingItemHandler implements IItemHandlerModifiable {
         return extracted;
     }
 
-    // Add this helper method
     private void sendUpdates() {
-        if (!player.level().isClientSide()) {
-            // Get the updated clothing data
-            PlayerClothingData clothingData = getData();
-
-            // Send sync packet to all players (to update their view of this player)
-            PacketDistributor.sendToAllPlayers(new SyncClothingPacket(player.getUUID(),clothingData));
-
-            // Send rebuild skin packet to clear cache and rebuild skin
-            PacketDistributor.sendToAllPlayers(new RebuildSkinPacket(player.getUUID()));
+        if (player instanceof ServerPlayer serverPlayer) {
+            ServerSync.clothingToAll(serverPlayer, getData());
+            ServerSync.rebuildSkinForAll(serverPlayer);
         }
     }
 

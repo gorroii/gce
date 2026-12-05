@@ -16,15 +16,13 @@ import net.minecraft.world.phys.HitResult;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.GCEClothesSlot;
 import org.gradezk.gce.AttachmentData.PlayerClothingData;
 // <-- adjust to wherever DISPLAY_BAR lives
 import org.gradezk.gce.Init.Blocks.ModBlocks;
 import org.gradezk.gce.Init.Item.ClothItem;
-import org.gradezk.gce.Network.Packets.RebuildSkinPacket;
-import org.gradezk.gce.Network.Packets.SyncClothingPacket;
+import org.gradezk.gce.Network.ServerSync;
 import org.gradezk.gce.gcemod;
 import org.slf4j.Logger;
 import com.mojang.logging.LogUtils;
@@ -63,7 +61,7 @@ public class PlayerClothingHandler {
         player.setData(ClothesDataComponents.PLAYER_CLOTHING.get(), newData);
 
         syncToClient(player, newData);
-        sendRebuildSkin(player);
+        rebuildSkin(player);
 
         if (!player.getAbilities().instabuild) {
             heldItem.shrink(1);
@@ -109,7 +107,7 @@ public class PlayerClothingHandler {
         player.setData(ClothesDataComponents.PLAYER_CLOTHING.get(), PlayerClothingData.EMPTY);
 
         syncToClient(player, PlayerClothingData.EMPTY);
-        sendRebuildSkin(player);
+        rebuildSkin(player);
 
         player.level().playSound(null,
                 player.getX(), player.getY(), player.getZ(),
@@ -140,7 +138,7 @@ public class PlayerClothingHandler {
 
     private static void syncToClient(Player player, PlayerClothingData data) {
         if (player instanceof ServerPlayer serverPlayer) {
-            PacketDistributor.sendToPlayer(serverPlayer, new SyncClothingPacket(player.getUUID(), data));
+            ServerSync.clothingToSelf(serverPlayer, data);
         }
     }
 
@@ -160,12 +158,9 @@ public class PlayerClothingHandler {
         }
     }
 
-    private static void sendRebuildSkin(Player player) {
+    private static void rebuildSkin(Player player) {
         if (player instanceof ServerPlayer serverPlayer) {
-            PacketDistributor.sendToPlayersTrackingEntityAndSelf(
-                    serverPlayer,
-                    new RebuildSkinPacket(serverPlayer.getUUID())
-            );
+            ServerSync.rebuildSkin(serverPlayer);
         }
     }
 

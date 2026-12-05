@@ -1,13 +1,13 @@
 package org.gradezk.gce.Client.Screen;
 
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.SlotItemHandler;
-import net.neoforged.neoforge.network.PacketDistributor;
+import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.GCEClothesSlot;
 import org.gradezk.gce.Init.Item.Cloth;
-import org.gradezk.gce.Network.Packets.RebuildSkinPacket;
-import org.gradezk.gce.Network.Packets.SyncClothingPacket;
+import org.gradezk.gce.Network.ServerSync;
 
 public class ClothSlot extends SlotItemHandler {
 
@@ -29,13 +29,10 @@ public class ClothSlot extends SlotItemHandler {
     @Override
     public void setChanged() {
         super.setChanged();
-        if (!player.level().isClientSide()) {
-
-            var clothingData = player.getData(org.gradezk.gce.AttachmentData.ClothesDataComponents.PLAYER_CLOTHING.get());
-            PacketDistributor.sendToAllPlayers(new SyncClothingPacket(player.getUUID(),clothingData));
-            PacketDistributor.sendToAllPlayers(new RebuildSkinPacket(player.getUUID()));
-            // TODO: sync packets
-            // ClothesPacketUtils.sendClothesToAll(player);
+        if (player instanceof ServerPlayer serverPlayer) {
+            var clothingData = player.getData(ClothesDataComponents.PLAYER_CLOTHING.get());
+            ServerSync.clothingToAll(serverPlayer, clothingData);
+            ServerSync.rebuildSkinForAll(serverPlayer);
         }
     }
 }

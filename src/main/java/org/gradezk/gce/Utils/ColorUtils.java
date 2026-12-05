@@ -5,6 +5,11 @@ public final class ColorUtils {
     private ColorUtils() {
     }
 
+    /** Formats a 24-bit RGB colour as {@code #RRGGBB}. */
+    public static String hex(int rgb) {
+        return String.format("#%06X", rgb & 0xFFFFFF);
+    }
+
     /**
      * Converts a 24-bit RGB color to HSV.
      *

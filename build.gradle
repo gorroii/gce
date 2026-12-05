@@ -41,10 +41,12 @@ neoForge {
     // Specify the version of NeoForge to use.
     version = project.neo_version
 
-    parchment {
-        mappingsVersion = project.parchment_mappings_version
-        minecraftVersion = project.parchment_minecraft_version
-    }
+    // Parchment is optional; keep the build offline-friendly. Parameter names in
+    // vanilla classes are not required by this mod.
+    // parchment {
+    //     mappingsVersion = project.parchment_mappings_version
+    //     minecraftVersion = project.parchment_minecraft_version
+    // }
 
     // This line is optional. Access Transformers are automatically detected
     // accessTransformers.add('src/main/resources/META-INF/accesstransformer.cfg')
@@ -115,9 +117,16 @@ sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 
 dependencies {
-    implementation 'com.sighs:ApricityUI-neoforge-1.21.1:1.2.1'
-
-    //implementation("com.lowdragmc.ldlib2:ldlib2-neoforge-${minecraft_version}:${ldlib2_version}:all")
+    // LDLib2 2.2.46.a — the exact jar published as CurseForge file 9495128
+    // (curse.maven:ldlib-626676:9495128). Vendored in lib/ldlib so the build
+    // also works offline. taffy/yoga/kotlin are jar-in-jar inside that jar;
+    // they are only needed on the compile classpath.
+    implementation files("lib/ldlib/ldlib2-neoforge-1.21.1-2.2.46.a-all.jar")
+    compileOnly files(
+            "lib/ldlib/taffy-1.1.5.jar",
+            "lib/ldlib/yoga-1.0.0.jar",
+            "lib/ldlib/kotlin-stdlib-2.1.20.jar"
+    )
     // Example mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"

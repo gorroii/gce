@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:item/generated",
+  "loader": "neoforge:separate_transforms",
+  "base": {
+    "parent": "gce:item/white_shirt_gui"
+  },
+  "perspectives": {
+    "head": {
+      "parent": "gce:item/white_shirt_bar"
+    }
+  }
+}

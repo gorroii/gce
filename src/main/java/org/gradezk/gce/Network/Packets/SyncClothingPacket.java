@@ -48,14 +48,8 @@ public record SyncClothingPacket(UUID playerUUID, PlayerClothingData data) imple
                 if (mc.level != null) {
                     Player targetPlayer = mc.level.getPlayerByUUID(packet.playerUUID);
                     if (targetPlayer != null) {
-                        // Set the clothing data on the correct player
                         targetPlayer.setData(ClothesDataComponents.PLAYER_CLOTHING.get(), packet.data);
-
-                        // Force skin rebuild for this player
-                        SkinUtils.invalidateCache(packet.playerUUID);
-
-                        // Explicitly rebuild the skin now
-                        SkinUtils.getOrCreateSkin(packet.playerUUID);
+                        SkinUtils.refresh(packet.playerUUID);
                     }
                 }
             }

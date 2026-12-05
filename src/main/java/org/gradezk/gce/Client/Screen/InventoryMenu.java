@@ -5,6 +5,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import org.gradezk.gce.AttachmentData.GCEClothesSlot;
 
 public class InventoryMenu extends AbstractContainerMenu {
 
@@ -23,15 +24,9 @@ public class InventoryMenu extends AbstractContainerMenu {
         this.clothesHandler = new ClothingItemHandler(player);
 
         // Clothing slots
-        addSlot(new ClothSlot(clothesHandler, 0, 44, 8, player));
-        addSlot(new ClothSlot(clothesHandler, 1, 44, 26, player));
-        addSlot(new ClothSlot(clothesHandler, 2, 44, 44, player));
-        addSlot(new ClothSlot(clothesHandler, 3, 44, 62, player));
-        addSlot(new ClothSlot(clothesHandler, 4, 126, 8, player));
-        addSlot(new ClothSlot(clothesHandler, 5, 126, 26, player));
-        addSlot(new ClothSlot(clothesHandler, 6, 144, 26, player));
-        addSlot(new ClothSlot(clothesHandler, 7, 126, 44, player));
-        addSlot(new ClothSlot(clothesHandler, 8, 126, 62, player));
+        for (GCEClothesSlot slot : GCEClothesSlot.values()) {
+            addSlot(new ClothSlot(clothesHandler, slot.getId(), slot.getGuiX(), slot.getGuiY(), player));
+        }
 
         addPlayerSlots(playerInventory);
     }

@@ -14,24 +14,6 @@ public class InventoryScreen extends AbstractContainerScreen<InventoryMenu> {
 
     private static final ResourceLocation BACKGROUND =
             ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/inventory.png");
-    private static final ResourceLocation HAT =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/hat.png");
-    private static final ResourceLocation SHIRT =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/shirt.png");
-    private static final ResourceLocation PANTS =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/pants.png");
-    private static final ResourceLocation SHOES =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/shoes.png");
-    private static final ResourceLocation BRA =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/bra.png");
-    private static final ResourceLocation JACKET =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/jacket.png");
-    private static final ResourceLocation GLOVES =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/gloves.png");
-    private static final ResourceLocation PANTIES =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/panties.png");
-    private static final ResourceLocation BELT =
-            ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/gui/container/belt.png");
 
     public InventoryScreen(InventoryMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
@@ -60,25 +42,13 @@ public class InventoryScreen extends AbstractContainerScreen<InventoryMenu> {
         PlayerClothingData data = Minecraft.getInstance().player
                 .getData(ClothesDataComponents.PLAYER_CLOTHING.get());
 
-        // Draw slot icons only when slot is empty
-        if (data.getSlot(GCEClothesSlot.HEAD).isEmpty())
-            pGuiGraphics.blit(HAT, relX + 44, relY + 8, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.SHIRT).isEmpty())
-            pGuiGraphics.blit(SHIRT, relX + 44, relY + 26, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.PANTS).isEmpty())
-            pGuiGraphics.blit(PANTS, relX + 44, relY + 44, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.SHOES).isEmpty())
-            pGuiGraphics.blit(SHOES, relX + 44, relY + 62, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.BRA).isEmpty())
-            pGuiGraphics.blit(BRA, relX + 126, relY + 8, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.JACKET).isEmpty())
-            pGuiGraphics.blit(JACKET, relX + 126, relY + 26, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.GLOVES).isEmpty())
-            pGuiGraphics.blit(GLOVES, relX + 144, relY + 26, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.PANTIES).isEmpty())
-            pGuiGraphics.blit(PANTIES, relX + 126, relY + 44, 0, 0, 16, 16, 16, 16);
-        if (data.getSlot(GCEClothesSlot.BELT).isEmpty())
-            pGuiGraphics.blit(BELT, relX + 126, relY + 62, 0, 0, 16, 16, 16, 16);
+        // Draw slot placeholder icons only when the slot is empty
+        for (GCEClothesSlot slot : GCEClothesSlot.values()) {
+            if (data.getSlot(slot).isEmpty()) {
+                pGuiGraphics.blit(slot.getIcon(), relX + slot.getGuiX(), relY + slot.getGuiY(),
+                        0, 0, 16, 16, 16, 16);
+            }
+        }
 
         // Render player entity preview - corrected version
         // Using typical inventory screen positioning (like vanilla)

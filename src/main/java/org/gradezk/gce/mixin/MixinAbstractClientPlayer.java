@@ -10,8 +10,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.IEditor;
+import org.gradezk.gce.Utils.GceTextures;
 import org.gradezk.gce.Utils.SkinUtils;
-import org.gradezk.gce.gcemod;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Unique;
@@ -20,13 +20,9 @@ import org.spongepowered.asm.mixin.Unique;
 public abstract class MixinAbstractClientPlayer {
 
     @Unique
-    private static final ResourceLocation FALLBACK_MALE = ResourceLocation.fromNamespaceAndPath(
-            gcemod.MODID, "textures/entity/player/skin/male.png"
-    );
+    private static final ResourceLocation FALLBACK_MALE = GceTextures.skin("male");
     @Unique
-    private static final ResourceLocation FALLBACK_FEMALE = ResourceLocation.fromNamespaceAndPath(
-            gcemod.MODID, "textures/entity/player/skin/female.png"
-    );
+    private static final ResourceLocation FALLBACK_FEMALE = GceTextures.skin("female");
 
     /**
      * @author
@@ -39,6 +35,11 @@ public abstract class MixinAbstractClientPlayer {
         try {
             if (Minecraft.getInstance().level == null) {
                 return gce$makeFallbackSkin(self);
+            }
+
+            ResourceLocation previewSkin = SkinUtils.getActivePreviewSkin();
+            if (previewSkin != null) {
+                return new PlayerSkin(previewSkin, null, null, null, gce$getModel(self), true);
             }
 
             ResourceLocation customSkin = SkinUtils.getOrCreateSkin(self.getUUID());

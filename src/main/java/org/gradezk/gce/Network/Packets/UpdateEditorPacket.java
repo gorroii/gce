@@ -6,11 +6,12 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.IEditor;
+import org.gradezk.gce.Network.ServerSync;
 import org.gradezk.gce.gcemod;
+import org.gradezk.gce.server.CreationManager;
 
 public record UpdateEditorPacket(IEditor data) implements CustomPacketPayload {
 
@@ -33,20 +34,19 @@ public record UpdateEditorPacket(IEditor data) implements CustomPacketPayload {
     public static void handle(UpdateEditorPacket packet, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (context.player() instanceof ServerPlayer serverPlayer) {
+                if (packet.data().isDone()) {
+                    // Accepting the sheet either leaves the creation gate
+                    // (respawn into the world) or just stores an edit.
+                    CreationManager.finish(serverPlayer, packet.data());
+                    return;
+                }
+
                 // Set data on server
                 serverPlayer.setData(ClothesDataComponents.PLAYER_EDITOR.get(), packet.data());
 
-                // Sync editor data to all tracking clients (including self)
-                PacketDistributor.sendToPlayersTrackingEntityAndSelf(
-                        serverPlayer,
-                        new SyncEditorPacket(serverPlayer.getUUID(), packet.data())
-                );
-
-                // Trigger skin rebuild on all tracking clients
-                PacketDistributor.sendToPlayersTrackingEntityAndSelf(
-                        serverPlayer,
-                        new RebuildSkinPacket(serverPlayer.getUUID())
-                );
+                // Sync editor data and rebuild the skin on tracking clients (including self)
+                ServerSync.editorToTracking(serverPlayer, packet.data());
+                ServerSync.rebuildSkin(serverPlayer);
             }
         });
     }

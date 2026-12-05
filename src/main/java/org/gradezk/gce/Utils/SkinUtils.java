@@ -12,8 +12,10 @@ import org.gradezk.gce.AttachmentData.GCEClothesSlot;
 import org.gradezk.gce.AttachmentData.IEditor;
 import org.gradezk.gce.AttachmentData.PlayerClothingData;
 import org.gradezk.gce.AttachmentData.TattooLayer;
+import org.gradezk.gce.Client.EditorLock;
 import org.gradezk.gce.Init.Item.ClothItem;
 import org.gradezk.gce.gcemod;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -33,6 +35,17 @@ public class SkinUtils {
 
     // Track which dynamic textures we have actually registered
     private static final Set<ResourceLocation> registeredTextures = ConcurrentHashMap.newKeySet();
+
+    // UUID-independent preview skins used by the tattoo tab. Key is the tattoo id.
+    private static final Map<Integer, ResourceLocation> tattooPreviewCache = new ConcurrentHashMap<>();
+
+    // Skin shown on the editor's fake preview entity. Rebuilt lazily when the
+    // working editor data changes.
+    private static volatile ResourceLocation editorPreviewSkin;
+    private static volatile boolean editorPreviewDirty = true;
+
+    // Set while a non-player skin is being rendered (tattoo torso previews).
+    private static final ThreadLocal<ResourceLocation> activePreviewSkin = new ThreadLocal<>();
 
     // Draw order - bottom layer first, top layer last
     private static final GCEClothesSlot[] DRAW_ORDER = {
@@ -93,9 +106,19 @@ public class SkinUtils {
         invalidateCache(player.getUUID());
     }
 
+    /** Drops the cached skin and immediately rebuilds it on the calling thread. */
+    public static void refresh(UUID uuid) {
+        invalidateCache(uuid);
+        getOrCreateSkin(uuid);
+    }
+
+    public static void refresh(Player player) {
+        refresh(player.getUUID());
+    }
+
     private static ResourceLocation getFallbackSkin(UUID uuid) {
         // Return a safe fallback texture
-        return ResourceLocation.fromNamespaceAndPath(gcemod.MODID, "textures/entity/player/skin/male.png");
+        return GceTextures.skin("male");
     }
 
     // =====================================================================
@@ -110,12 +133,6 @@ public class SkinUtils {
 
         try {
             IEditor editor = player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
-            String gender = editor.getGender();
-
-            ResourceLocation baseSkinLoc = ResourceLocation.fromNamespaceAndPath(
-                    gcemod.MODID,
-                    "textures/entity/player/skin/" + gender + ".png"
-            );
 
             ResourceLocation outputLoc = getDynamicLocation(uuid);
             TextureManager tm = mc.getTextureManager();
@@ -123,54 +140,16 @@ public class SkinUtils {
             // Safe release of old texture
             safeRelease(tm, outputLoc);
 
-            // 1. Load base skin
-            NativeImage skin = loadImage(mc, baseSkinLoc);
+            // In the character editor the player is shown without clothing so
+            // the body and tattoos are visible. Everywhere else keeps clothing.
+            boolean editorPreview = EditorLock.isOpen() && player == Minecraft.getInstance().player;
+            NativeImage skin = composeSkin(mc, player, editor, null, !editorPreview);
             if (skin == null) {
-                LOGGER.warn("Base skin texture not found: {}", baseSkinLoc);
+                LOGGER.warn("Could not compose skin for {}", uuid);
                 return getFallbackSkin(uuid);
             }
 
-            // 2. Apply skin color tint
-            applyColorTint(skin, editor.getSkinColor());
-
-            // 3. Eye whites (gender specific)
-            ResourceLocation eyeWhitesLoc = ResourceLocation.fromNamespaceAndPath(
-                    gcemod.MODID,
-                    "textures/entity/player/skin/eyes_white" + (editor.isFemale() ? "_female" : "") + ".png"
-            );
-            applyOverlay(skin, mc, eyeWhitesLoc);
-
-            // 4. Eye color
-            ResourceLocation eyeBaseLoc = ResourceLocation.fromNamespaceAndPath(
-                    gcemod.MODID,
-                    "textures/entity/player/skin/eyes_base.png"
-            );
-            NativeImage eyes = loadImage(mc, eyeBaseLoc);
-            if (eyes != null) {
-                applyColorTint(eyes, editor.getEyeColor());
-                applyOverlayNative(skin, eyes);
-            }
-
-            // 5. Tattoo layers (under hair & clothes, first in list = bottom-most)
-            applyTattooLayers(skin, mc, editor);
-
-            // 6. Hair layers
-            applyHairLayers(skin, mc, editor);
-
-            // 7. Clothing in draw order
-            applyClothingLayers(skin, mc, player, gender);
-
-            // 7. Register final texture - MUST be done on render thread
-            DynamicTexture dynTex = new DynamicTexture(skin);
-
-            // Ensure the texture is ready before registering
-            dynTex.load(mc.getResourceManager());
-            tm.register(outputLoc, dynTex);
-
-            // Force the texture to be loaded immediately
-            tm.getTexture(outputLoc);
-
-            registeredTextures.add(outputLoc);
+            registerTexture(mc, outputLoc, skin);
             skinCache.put(uuid, outputLoc);
 
             LOGGER.debug("Built and registered skin for {}", uuid);
@@ -191,16 +170,155 @@ public class SkinUtils {
         );
     }
 
+    /**
+     * Composes a skin from the editor data. Clothing is optional; when
+     * {@code onlyTattooId} is set only that tattoo is applied (used by the
+     * tattoo-preview thumbnails), otherwise every configured layer is applied.
+     */
+    @Nullable
+    private static NativeImage composeSkin(Minecraft mc, Player player, IEditor editor,
+                                           @Nullable Integer onlyTattooId, boolean includeClothing) {
+        ResourceLocation baseSkinLoc = GceTextures.skin(editor.getGender());
+
+        NativeImage skin = loadImage(mc, baseSkinLoc);
+        if (skin == null) {
+            LOGGER.warn("Base skin texture not found: {}", baseSkinLoc);
+            return null;
+        }
+
+        applyColorTint(skin, editor.getSkinColor());
+        applyOverlay(skin, mc, GceTextures.eyeWhites(editor.isFemale()));
+
+        NativeImage eyes = loadImage(mc, GceTextures.eyesBase());
+        if (eyes != null) {
+            applyColorTint(eyes, editor.getEyeColor());
+            applyOverlayNative(skin, eyes);
+        }
+
+        if (onlyTattooId == null) {
+            applyTattooLayers(skin, mc, editor);
+        } else {
+            applySingleTattooLayer(skin, mc, onlyTattooId);
+        }
+
+        if (includeClothing) {
+            applyClothingLayers(skin, mc, player, editor.getGender());
+        }
+
+        applyHairLayers(skin, mc, editor);
+        return skin;
+    }
+
+    // =====================================================================
+    //  PUBLIC - TATTOO PREVIEW SKINS
+    // =====================================================================
+
+    /**
+     * Returns a nude skin with only the given tattoo applied. Used by the
+     * tattoo catalog and layer thumbnails. Rebuild after data changes with
+     * {@link #invalidateTattooPreviews()}.
+     */
+    @Nullable
+    public static ResourceLocation getTattooPreviewSkin(int tattooId, IEditor editor, Player player) {
+        return tattooPreviewCache.computeIfAbsent(tattooId, id -> {
+            Minecraft mc = Minecraft.getInstance();
+            NativeImage skin = composeSkin(mc, player, editor, id, false);
+            if (skin == null) {
+                return null;
+            }
+
+            ResourceLocation outputLoc = ResourceLocation.fromNamespaceAndPath(
+                    gcemod.MODID,
+                    "dynamic/tattoo_preview_" + id
+            );
+            registerTexture(mc, outputLoc, skin);
+            return outputLoc;
+        });
+    }
+
+    /** Releases all tattoo-preview textures and clears the cache. */
+    public static void invalidateTattooPreviews() {
+        Minecraft mc = Minecraft.getInstance();
+        for (ResourceLocation loc : tattooPreviewCache.values()) {
+            if (mc != null) {
+                safeRelease(mc.getTextureManager(), loc);
+            }
+        }
+        tattooPreviewCache.clear();
+    }
+
+    public static void invalidateEditorPreviewSkin() {
+        editorPreviewDirty = true;
+    }
+
+    /**
+     * Builds (or returns) the skin used by the editor's fake preview entity.
+     * The preview shows the body, eyes, tattoos and hair but never clothing,
+     * exactly like the old live-player preview.
+     */
+    @Nullable
+    public static ResourceLocation getOrCreateEditorPreviewSkin(IEditor editor, @Nullable Player carrier) {
+        Minecraft mc = Minecraft.getInstance();
+        ResourceLocation current = editorPreviewSkin;
+        if (!editorPreviewDirty && current != null) {
+            if (mc.getTextureManager().getTexture(current, null) != null) {
+                return current;
+            }
+        }
+
+        NativeImage skin = composeSkin(mc, carrier, editor, null, false);
+        if (skin == null) {
+            return GceTextures.skin(editor.getGender());
+        }
+
+        ResourceLocation outputLoc = ResourceLocation.fromNamespaceAndPath(
+                gcemod.MODID, "dynamic/editor_preview");
+        if (current != null) {
+            safeRelease(mc.getTextureManager(), current);
+        }
+
+        registerTexture(mc, outputLoc, skin);
+
+        editorPreviewSkin = outputLoc;
+        editorPreviewDirty = false;
+        return outputLoc;
+    }
+
+    /** Sets a one-off skin override for the next entity render. */
+    public static void pushPreviewSkin(@Nullable ResourceLocation skin) {
+        if (skin == null) {
+            activePreviewSkin.remove();
+        } else {
+            activePreviewSkin.set(skin);
+        }
+    }
+
+    public static void popPreviewSkin() {
+        activePreviewSkin.remove();
+    }
+
+    @Nullable
+    public static ResourceLocation getActivePreviewSkin() {
+        return activePreviewSkin.get();
+    }
+
+    private static void applySingleTattooLayer(NativeImage skin, Minecraft mc, int tattooId) {
+        ResourceLocation loc = GceTextures.tattoo(tattooId);
+        NativeImage tattoo = loadImage(mc, loc);
+        if (tattoo == null) {
+            LOGGER.debug("Tattoo texture not found: {}", loc);
+            return;
+        }
+        applyOverlayNative(skin, tattoo);
+    }
+
     // =====================================================================
     //  PRIVATE - TATTOOS
     // =====================================================================
 
     private static void applyTattooLayers(NativeImage skin, Minecraft mc, IEditor editor) {
         for (TattooLayer layer : editor.getTattoos()) {
-            ResourceLocation loc = ResourceLocation.fromNamespaceAndPath(
-                    gcemod.MODID,
-                    "textures/entity/player/tattoo/" + layer.id() + ".png"
-            );
+            ResourceLocation loc = GceTextures.tattoo(layer.id());
             NativeImage tattoo = loadImage(mc, loc);
             if (tattoo == null) {
                 LOGGER.debug("Tattoo texture not found: {}", loc);
@@ -222,17 +340,8 @@ public class SkinUtils {
         int facialHairId = editor.getFacialHair();
         int hairColor    = editor.getHairColor();
 
-        ResourceLocation facialLoc = ResourceLocation.fromNamespaceAndPath(
-                gcemod.MODID,
-                "textures/entity/player/hair/facial/" + facialHairId + ".png"
-        );
-        ResourceLocation hairLoc = ResourceLocation.fromNamespaceAndPath(
-                gcemod.MODID,
-                "textures/entity/player/hair/" + hairId + ".png"
-        );
-
-        NativeImage facialHair = loadImage(mc, facialLoc);
-        NativeImage hair       = loadImage(mc, hairLoc);
+        NativeImage facialHair = loadImage(mc, GceTextures.facialHair(facialHairId));
+        NativeImage hair       = loadImage(mc, GceTextures.hair(hairId));
 
         if (facialHair == null && hair == null) return;
 
@@ -388,6 +497,21 @@ public class SkinUtils {
             LOGGER.debug("Could not load image {}: {}", loc, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Registers a composed image as a dynamic texture and forces it to load.
+     * Every skin variant goes through this one path so the ordering cannot drift.
+     */
+    private static void registerTexture(Minecraft mc, ResourceLocation location, NativeImage image) {
+        TextureManager tm = mc.getTextureManager();
+        safeRelease(tm, location);
+
+        DynamicTexture texture = new DynamicTexture(image);
+        texture.load(mc.getResourceManager());
+        tm.register(location, texture);
+        tm.getTexture(location);
+        registeredTextures.add(location);
     }
 
     /**

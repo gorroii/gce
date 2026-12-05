@@ -16,28 +16,26 @@ public class GCEItems{
 
 
 
-    public static final DeferredItem<ClothItem> YUJI_JACKET_GREEN = ITEMS.register("yuji_jacket_green",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.JACKET));
-
-    public static final DeferredItem<ClothItem> YUJI_JEANS_GREEN = ITEMS.register("yuji_jeans_green",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
-
-    public static final DeferredItem<ClothItem> YUJI_BOOTS = ITEMS.register("yuji_boots",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.SHOES));
-
-    public static final DeferredItem<ClothItem> JJK_JACKET = ITEMS.register("jujutsu_jacket",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.JACKET));
-
     public static final DeferredItem<ClothItem> WHITE_SHIRT = ITEMS.register("white_shirt",
             () -> new ClothItem(new Item.Properties(), GCEClothesSlot.SHIRT));
-
-    public static final DeferredItem<ClothItem> THIGH_HIGHS = ITEMS.register("thigh_highs",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTIES));
-
-    public static final DeferredItem<ClothItem> JUJUTSU_SKIRT = ITEMS.register("jujutsu_skirt",
-            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
-    public static final DeferredItem<ClothItem> DRESS = ITEMS.register("dress",
+    public static final DeferredItem<ClothItem> BLACK_CLASSIC_JACKET = ITEMS.register("black_classic_jacket",
             () -> new ClothItem(new Item.Properties(), GCEClothesSlot.JACKET));
+    public static final DeferredItem<ClothItem> BLACK_CLASSIC_PANTS = ITEMS.register("black_classic_pants",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
+
+    public static final DeferredItem<ClothItem> BLACK_SPORT_PANTS = ITEMS.register("black_sport_pants",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
+    public static final DeferredItem<ClothItem> NEO_KITCH_DRESS = ITEMS.register("neo_kitch_dress",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.JACKET));
+    public static final DeferredItem<ClothItem> MAID_OUTFIT_BOTTOM = ITEMS.register("maid_outfit_bottom",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
+    public static final DeferredItem<ClothItem> PINK_SHORTS = ITEMS.register("pink_shorts",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.PANTS));
+
+    public static final DeferredItem<ClothItem> ORANGE_RED_DRESS = ITEMS.register("orange_red_dress",
+            () -> new ClothItem(new Item.Properties(), GCEClothesSlot.JACKET));
+
+
 
     public static final DeferredHolder<Item, BlockItem> DISPLAY_BAR =
             ITEMS.registerItem("display_bar",

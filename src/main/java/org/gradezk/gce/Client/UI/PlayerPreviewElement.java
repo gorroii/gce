@@ -1,127 +1,137 @@
 package org.gradezk.gce.Client.UI;
 
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.sighs.apricityui.init.Document;
-import com.sighs.apricityui.init.Element;
-import com.sighs.apricityui.registry.annotation.ElementRegister;
-import com.sighs.apricityui.render.Base;
+import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
+import com.lowdragmc.lowdraglib2.gui.ui.rendering.GUIContext;
+import com.mojang.blaze3d.platform.Lighting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.client.player.RemotePlayer;
+import net.minecraft.resources.ResourceLocation;
+import org.gradezk.gce.AttachmentData.ClothesDataComponents;
+import org.gradezk.gce.AttachmentData.IEditor;
+import org.gradezk.gce.Client.EditorLock;
+import org.gradezk.gce.Utils.SkinUtils;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-@ElementRegister(PlayerPreviewElement.TAG_NAME)
-public final class PlayerPreviewElement extends Element {
-    public static final String TAG_NAME = "gce-player-preview";
+/**
+ * LDLib2 element that draws a standalone, world-less player model inside the
+ * editor. The entity is only used for rendering; it is never added to the
+ * client level, which is what makes the preview work while the real player has
+ * not been spawned yet. The skin is composed straight from the working editor
+ * data, so every change shows up immediately.
+ */
+public final class PlayerPreviewElement extends UIElement {
 
-    private boolean headView = false;
-    private float previewRot = 0.0F;
+    private boolean headView;
+    private float previewRot;
 
-    public PlayerPreviewElement(Document document) {
-        super(document, TAG_NAME);
+    @Nullable
+    private RemotePlayer previewEntity;
+    @Nullable
+    private IEditor previewEditor;
+
+    public PlayerPreviewElement() {
+        super();
     }
 
-    @Override
-    protected void onInitFromDom(Element origin) {
-        String view = getAttribute("view");
-        if ("head".equalsIgnoreCase(view)) {
-            headView = true;
-        }
-        String rotStr = getAttribute("rot");
-        if (rotStr != null && !rotStr.isEmpty()) {
-            try {
-                previewRot = Float.parseFloat(rotStr);
-            } catch (NumberFormatException ignored) {
-            }
-        }
+    public boolean isHeadView() {
+        return headView;
     }
 
     public void setHeadView(boolean headView) {
         this.headView = headView;
     }
 
+    public float getPreviewRot() {
+        return previewRot;
+    }
+
     public void setPreviewRot(float previewRot) {
         this.previewRot = previewRot;
     }
 
+    public void rotate(float degrees) {
+        this.previewRot += degrees;
+    }
+
+    @Nullable
+    private RemotePlayer resolvePreviewEntity(Minecraft mc) {
+        if (mc.player == null || mc.level == null) {
+            return null;
+        }
+        if (previewEntity == null || previewEntity.level() != mc.level) {
+            previewEntity = new RemotePlayer(mc.level, mc.player.getGameProfile());
+            previewEntity.setPos(0.0, 0.0, 0.0);
+            previewEditor = null;
+        }
+        return previewEntity;
+    }
+
     @Override
-    public void drawPhase(PoseStack poseStack, Base.RenderPhase phase) {
-        if (phase != Base.RenderPhase.BODY) {
-            return;
-        }
-
+    public void drawBackgroundAdditional(GUIContext context) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.player == null) {
+        RemotePlayer player = resolvePreviewEntity(mc);
+        GuiGraphics graphics = context.graphics;
+        if (player == null || mc.player == null || graphics == null) {
             return;
         }
 
-        DOMRect rect = getBoundingClientRect();
-        if (rect == null) return;
-
-        int x = (int) rect.x;
-        int y = (int) rect.y;
-        int w = (int) rect.width;
-        int h = (int) rect.height;
-
-        if (w <= 0 || h <= 0) {
+        float width = getSizeWidth();
+        float height = getSizeHeight();
+        if (width <= 8 || height <= 8) {
             return;
         }
 
-        int pad = 10;
-        int x1 = x + pad;
-        int y1 = y + pad + 14;
-        int x2 = x + w - pad;
-        int y2 = y + h - pad;
+        IEditor editor = mc.player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
+        if (editor != previewEditor) {
+            previewEditor = editor;
+            player.setData(ClothesDataComponents.PLAYER_EDITOR.get(), editor);
+        }
 
-        if (x2 <= x1 || y2 <= y1) {
+        ResourceLocation skin = SkinUtils.getOrCreateEditorPreviewSkin(editor, mc.player);
+        if (skin == null) {
             return;
         }
 
-        Player player = mc.player;
-        GuiGraphics graphics = new GuiGraphics(mc, mc.renderBuffers().bufferSource());
+        float x1 = getPositionX() + 4;
+        float y1 = getPositionY() + 4;
+        float x2 = getPositionX() + width - 4;
+        float y2 = getPositionY() + height - 4;
+        float cx = (x1 + x2) * 0.5F;
+        float cy = (y1 + y2) * 0.5F;
 
-        mc.getProfiler().push("gce_player_preview");
-        org.gradezk.gce.Client.EditorLock.setPreviewRendering(true);
+        float rot = 180.0F + previewRot;
+        player.yBodyRot = rot;
+        player.setYRot(rot);
+        player.setXRot(0.0F);
+        player.yHeadRot = rot;
+        player.yHeadRotO = rot;
+        player.tickCount = mc.player.tickCount;
+
+        graphics.flush();
+        context.enableScissor(x1, y1, x2 - x1, y2 - y1);
+        EditorLock.setPreviewRendering(true);
+        SkinUtils.pushPreviewSkin(skin);
         try {
-            float cx = (x1 + x2) / 2.0F;
-            float cy = (y1 + y2) / 2.0F;
-
-            graphics.enableScissor(x1, y1, x2, y2);
-
-            float yBody = player.yBodyRot;
-            float yRot = player.getYRot();
-            float xRot = player.getXRot();
-            float yHeadO = player.yHeadRotO;
-            float yHead = player.yHeadRot;
-
-            player.yBodyRot = 180.0F + previewRot;
-            player.setYRot(180.0F + previewRot);
-            player.setXRot(0.0F);
-            player.yHeadRot = 180.0F + previewRot;
-            player.yHeadRotO = 180.0F + previewRot;
-
             float fitUnits = headView ? 1.0F : 2.3F;
             float offsetY = headView ? 1.75F : 0.9F;
+            float scale = Math.min(x2 - x1, y2 - y1) / fitUnits / player.getScale();
 
-            float scale = Math.min((float) (x2 - x1), (float) (y2 - y1)) / fitUnits / player.getScale();
             Vector3f offset = new Vector3f(0.0F, offsetY, 0.0F);
-            Quaternionf rot = new Quaternionf().rotateZ((float) Math.PI);
-            Quaternionf pitch = new Quaternionf();
+            Quaternionf rotation = new Quaternionf().rotateZ((float) Math.PI);
+            Quaternionf cameraOrientation = new Quaternionf();
 
-            InventoryScreen.renderEntityInInventory(graphics, cx, cy, scale, offset, rot, pitch, player);
-
-            player.yBodyRot = yBody;
-            player.setYRot(yRot);
-            player.setXRot(xRot);
-            player.yHeadRotO = yHeadO;
-            player.yHeadRot = yHead;
-
-            graphics.disableScissor();
+            InventoryScreen.renderEntityInInventory(
+                    graphics, cx, cy, scale, offset, rotation, cameraOrientation, player);
         } finally {
-            org.gradezk.gce.Client.EditorLock.setPreviewRendering(false);
+            graphics.flush();
+            Lighting.setupForFlatItems();
+            SkinUtils.popPreviewSkin();
+            EditorLock.setPreviewRendering(false);
+            context.disableScissor();
         }
-        mc.getProfiler().pop();
     }
 }

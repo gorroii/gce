@@ -34,10 +34,12 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * A 2-block display bar (like a door): the LOWER block holds the 6-slot inventory,
- * the UPPER block holds the actual bar the player clicks. Splitting the model into
- * two normal blocks keeps every clickable surface inside its own block bounds, so
- * the bar stays interactable from any angle (a single block cannot have a clickable
- * shape protruding above y=1 - the interaction raycast never tests it).
+ * the UPPER block holds the actual bar. The hanging items render from the bar down
+ * into the LOWER block, so BOTH halves expose an invisible, forgiving click target
+ * (UPPER_CLICK / LOWER_CLICK) and route interactions to the same bar handler. Splitting
+ * the model into two normal blocks keeps every clickable surface inside its own block
+ * bounds, so the bar stays interactable from any angle (a single block cannot have a
+ * clickable shape protruding above y=1 - the interaction raycast never tests it).
  */
 public class DisplayBarBlock extends Block implements EntityBlock {
 
@@ -48,13 +50,15 @@ public class DisplayBarBlock extends Block implements EntityBlock {
     public static final double BAR_ABS_TOP_Y      = 1.0 + BAR_UPPER_TOP_Y; // 1.75
     public static final int    SLOT_COUNT         = 6;
 
-    /** Forgiving interaction region on the TOP block (model coords): the bar itself
-     *  (y 0.625..0.75, z 7/16..9/16) plus the hanging items (y ~0.05..0.55, z ~0.25..0.75),
-     *  so clicking an item outline always lands on an interactive surface. */
-    public static final double CLICK_Y_MIN = 0.0;
-    public static final double CLICK_Y_MAX = 12.0 / 16.0;  // 0.75 = bar top
-    public static final double CLICK_Z_MIN = 3.0 / 16.0;   // 0.1875
-    public static final double CLICK_Z_MAX = 13.0 / 16.0;  // 0.8125
+    /** Forgiving interaction band shared by both halves of the structure, so clicking a
+     *  hanging item always lands on an interactive surface: from the lower block's clothes
+     *  region up to the bar top. Y is relative to the UPPER block (lower block spans -1..0). */
+    public static final double CLICK_Y_MIN = -1.0;          // bottom of the lower block region
+    public static final double CLICK_Y_MAX = 12.0 / 16.0;   // 0.75 = bar top
+    public static final double CLICK_Z_MIN = 3.0 / 16.0;    // 0.1875
+    public static final double CLICK_Z_MAX = 13.0 / 16.0;   // 0.8125
+    /** Thickness-centre of the bar and the hanging items; the plane slots are measured on. */
+    public static final double BAR_Z_CENTER = (CLICK_Z_MIN + CLICK_Z_MAX) / 2.0; // 0.5
 
     public static final BooleanProperty TOP = BooleanProperty.create("top");
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
@@ -73,9 +77,13 @@ public class DisplayBarBlock extends Block implements EntityBlock {
     private static final double[] LOWER_RIGHT_LEG    = {15, 2, 7, 16, 16, 9};
     private static final double[] UPPER_LEFT_LEG     = {0, 0, 7, 1, 10, 9};
     private static final double[] UPPER_RIGHT_LEG    = {15, 0, 7, 16, 10, 9};
-    /** Invisible click target on the TOP block: covers the bar and the hanging items
-     *  (model x 0..16, y 0..12/16, z 3/16..13/16). Not part of collision/occlusion. */
+    /** Invisible click target on the TOP block: covers the bar and the top of the hanging
+     *  items (model x 0..16, y 0..12/16, z 3/16..13/16). Not part of collision/occlusion. */
     private static final double[] UPPER_CLICK        = {0, 0, 3, 16, 12, 13};
+    /** Invisible click target on the BOTTOM block: covers the part of the hanging items that
+     *  renders below y=1 (model y 4/16..16/16 = absolute 1.25..1.0+... inside the lower block).
+     *  Only used for interaction; never for collision/occlusion. */
+    private static final double[] LOWER_CLICK        = {0, 4, 3, 16, 16, 13};
 
     /** Rotates a model-space box (0..16) around the block center to match the blockstate y-rotation. */
     private static double[] rotateBox(double[] b, Direction facing) {
@@ -129,10 +137,10 @@ public class DisplayBarBlock extends Block implements EntityBlock {
     @Override
     public VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         VoxelShape shape = buildShape(state.getValue(TOP), state.getValue(LEFT), state.getValue(RIGHT), state.getValue(FACING));
-        if (state.getValue(TOP)) {
-            // The hanging items stick out below the bar, so also make that region clickable.
-            shape = addBox(shape, UPPER_CLICK, state.getValue(FACING));
-        }
+        // Forgiving, invisible interaction targets matching where the hanging items render
+        // (items hang from the bar down into the lower block), so clicking a visible item
+        // always lands on an interactive surface, from either half of the structure.
+        shape = addBox(shape, state.getValue(TOP) ? UPPER_CLICK : LOWER_CLICK, state.getValue(FACING));
         return shape;
     }
 
@@ -254,38 +262,51 @@ public class DisplayBarBlock extends Block implements EntityBlock {
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level,
                                               BlockPos pos, Player player, InteractionHand hand,
                                               BlockHitResult hit) {
-        if (!state.getValue(TOP)) {
+        DisplayBarContext ctx = findBarContext(level, pos, state);
+        if (ctx == null) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        BlockPos lowerPos = pos.below();
-        BlockState lowerState = level.getBlockState(lowerPos);
-        if (!lowerState.is(this) || lowerState.getValue(TOP)
-                || !(level.getBlockEntity(lowerPos) instanceof DisplayBarBlockEntity be)) {
-            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-        }
-        return handleBarClick(stack, level, lowerPos, state, player, hit, be);
+        return handleBarClick(stack, level, ctx.lowerPos(), ctx.upperState(), player, hit, ctx.blockEntity());
     }
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                Player player, BlockHitResult hit) {
-        if (!state.getValue(TOP)) {
-            return InteractionResult.PASS;
-        }
         // useWithoutItem is also reached after useItemOn passes for a NON-empty hand (e.g. a
         // non-cloth item) - only retrieve when the player is actually clicking with an empty hand.
         if (!player.getMainHandItem().isEmpty()) {
             return InteractionResult.PASS;
         }
-        BlockPos lowerPos = pos.below();
-        BlockState lowerState = level.getBlockState(lowerPos);
-        if (!lowerState.is(this) || lowerState.getValue(TOP)
-                || !(level.getBlockEntity(lowerPos) instanceof DisplayBarBlockEntity be)) {
+        DisplayBarContext ctx = findBarContext(level, pos, state);
+        if (ctx == null) {
             return InteractionResult.PASS;
         }
-        ItemInteractionResult result = handleBarClick(ItemStack.EMPTY, level, lowerPos, state, player, hit, be);
+        ItemInteractionResult result = handleBarClick(ItemStack.EMPTY, level, ctx.lowerPos(), ctx.upperState(), player, hit, ctx.blockEntity());
         return result == ItemInteractionResult.SUCCESS ? InteractionResult.SUCCESS : InteractionResult.PASS;
     }
+
+    /**
+     * Both halves of the structure are clickable (the hanging items straddle the two
+     * blocks), so resolve to the canonical bar state regardless of which half was hit.
+     */
+    private static DisplayBarContext findBarContext(Level level, BlockPos pos, BlockState state) {
+        BlockPos upperPos = state.getValue(TOP) ? pos : pos.above();
+        BlockState upperState = upperPos == pos ? state : level.getBlockState(upperPos);
+        if (!(upperState.getBlock() instanceof DisplayBarBlock) || !upperState.getValue(TOP)) {
+            return null;
+        }
+        BlockPos lowerPos = upperPos.below();
+        BlockState lowerState = level.getBlockState(lowerPos);
+        if (!(lowerState.getBlock() instanceof DisplayBarBlock) || lowerState.getValue(TOP)) {
+            return null;
+        }
+        if (!(level.getBlockEntity(lowerPos) instanceof DisplayBarBlockEntity be)) {
+            return null;
+        }
+        return new DisplayBarContext(lowerPos, upperState, be);
+    }
+
+    private record DisplayBarContext(BlockPos lowerPos, BlockState upperState, DisplayBarBlockEntity blockEntity) {}
 
     /** Converts a world offset (relative to the block's min corner, 0..1) into a model
      *  coordinate (0..1) along the given axis. The blockstate rotates the model by y
@@ -306,7 +327,7 @@ public class DisplayBarBlock extends Block implements EntityBlock {
      * Shared by click handling and the client renderer so the highlighted item is
      * exactly the one the player can click.
      */
-    public static int slotAtHit(BlockPos upperPos, Direction facing, Vec3 hit) {
+    public static int slotAtHit(BlockPos upperPos, Direction facing, Vec3 hit, Vec3 eye) {
         Direction barAxis = facing.getClockWise();     // model +X (slot direction)
         Direction barThickness = facing.getOpposite(); // model +Z (bar is 7/16..9/16 wide)
 
@@ -323,8 +344,44 @@ public class DisplayBarBlock extends Block implements EntityBlock {
             return -1;
         }
 
-        double localX = Mth.clamp(axisCoord(dx, dz, barAxis), 0.0, 0.9999);
+        double localX = Mth.clamp(aimLocalX(barAxis, barThickness, upperPos, hit, eye), 0.0, 0.9999);
         return Mth.clamp((int) (localX * SLOT_COUNT), 0, SLOT_COUNT - 1);
+    }
+
+    /**
+     * The pick point returned by the raycast lies on the OUTER face of the forgiving
+     * click box (up to 5/16 of a block in front of/behind the bar), so at typical
+     * interact distance its horizontal coordinate is offset from the item the player is
+     * actually aiming at - the closer and more off-axis the view, the larger the slot
+     * bias. This projects the hit along the aim ray onto the bar's thickness-centre
+     * plane (the plane running through the bar and the hanging items), recovering the
+     * true aimed coordinate. For rays parallel to that plane it falls back to the raw
+     * surface coordinate.
+     */
+    private static double aimLocalX(Direction barAxis, Direction barThickness, BlockPos upperPos,
+                                    Vec3 hit, Vec3 eye) {
+        double dx = hit.x - upperPos.getX();
+        double dz = hit.z - upperPos.getZ();
+        double uHit = axisCoord(dx, dz, barThickness);
+        Vec3 dir = hit.subtract(eye).normalize();
+        int sx = barThickness.getStepX();
+        int sz = barThickness.getStepZ();
+        double du = sx != 0 ? dir.x * sx : dir.z * sz;
+        if (Math.abs(du) < 1.0E-4) {
+            return axisCoord(dx, dz, barAxis);
+        }
+        // Distance in blocks from the surface hit to the thickness-centre plane along the ray.
+        double extra = (BAR_Z_CENTER - uHit) / du;
+        if (!(extra > -4.0 && extra < 4.0)) {
+            // Grazing ray that meets the plane far away: not meaningfully aimed at the bar.
+            return axisCoord(dx, dz, barAxis);
+        }
+        double t = hit.distanceTo(eye) + extra;
+        if (!(t > 0.0)) {
+            return axisCoord(dx, dz, barAxis);
+        }
+        Vec3 aim = eye.add(dir.scale(t));
+        return axisCoord(aim.x - upperPos.getX(), aim.z - upperPos.getZ(), barAxis);
     }
 
     /**
@@ -333,8 +390,8 @@ public class DisplayBarBlock extends Block implements EntityBlock {
      * items through the bar hitbox even when the crosshair lands on an empty slot or when
      * looking at the bar sideways. Returns -1 when the aim region has no items at all.
      */
-    public static int grabSlot(DisplayBarBlockEntity be, BlockPos upperPos, Direction facing, Vec3 hit) {
-        int aimed = slotAtHit(upperPos, facing, hit);
+    public static int grabSlot(DisplayBarBlockEntity be, BlockPos upperPos, Direction facing, Vec3 hit, Vec3 eye) {
+        int aimed = slotAtHit(upperPos, facing, hit, eye);
         if (aimed < 0) {
             return -1;
         }
@@ -342,9 +399,7 @@ public class DisplayBarBlock extends Block implements EntityBlock {
             return aimed;
         }
         Direction barAxis = facing.getClockWise(); // model +X (slot direction)
-        double dx = hit.x - upperPos.getX();
-        double dz = hit.z - upperPos.getZ();
-        double localX = axisCoord(dx, dz, barAxis);
+        double localX = aimLocalX(barAxis, facing.getOpposite(), upperPos, hit, eye);
         int best = -1;
         double bestDist = Double.MAX_VALUE;
         for (int i = 0; i < SLOT_COUNT; i++) {
@@ -373,7 +428,7 @@ public class DisplayBarBlock extends Block implements EntityBlock {
         BlockPos upperPos = lowerPos.above();
         Direction facing = upperState.getValue(FACING);
 
-        int slot = slotAtHit(upperPos, facing, hit.getLocation());
+        int slot = slotAtHit(upperPos, facing, hit.getLocation(), player.getEyePosition());
         if (slot < 0) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
@@ -390,7 +445,7 @@ public class DisplayBarBlock extends Block implements EntityBlock {
         // Empty hand: prioritise grabbing a filled slot, even when the aim is on an empty
         // slot or the bar is being looked at sideways.
         if (stack.isEmpty()) {
-            slot = grabSlot(be, upperPos, facing, hit.getLocation());
+            slot = grabSlot(be, upperPos, facing, hit.getLocation(), player.getEyePosition());
             if (slot < 0) {
                 return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
             }

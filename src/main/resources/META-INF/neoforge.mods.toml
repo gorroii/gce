@@ -30,3 +30,10 @@ versionRange = "[1.21.1,1.22)"
 ordering = "NONE"
 side = "BOTH"
 
+[[dependencies.gce]]
+modId = "ldlib2"
+type = "required"
+versionRange = "[2.2.46.a,)"
+ordering = "AFTER"
+side = "CLIENT"
+

@@ -6,7 +6,6 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.gradezk.gce.Utils.SkinUtils;
 import org.gradezk.gce.gcemod;
@@ -31,27 +30,15 @@ public record RebuildSkinPacket(UUID uuid) implements CustomPacketPayload {
 
     public static void handle(RebuildSkinPacket packet, IPayloadContext context) {
         context.enqueueWork(() -> {
-            if (context.flow().isClientbound()) {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc.level != null) {
-                    // Force execute on render thread
-                    mc.execute(() -> {
-                        // Completely invalidate the cache
-                        SkinUtils.invalidateCache(packet.uuid());
-
-                        // Force a fresh build
-                        Player player = mc.level.getPlayerByUUID(packet.uuid());
-                        if (player != null) {
-                            // Clear the texture from the manager to force reload
-                            ResourceLocation skinLoc = SkinUtils.getOrCreateSkin(packet.uuid());
-                            if (skinLoc != null) {
-                                mc.getTextureManager().release(skinLoc);
-                            }
-                            // Rebuild
-                            SkinUtils.getOrCreateSkin(packet.uuid());
-                        }
-                    });
-                }
+            if (!context.flow().isClientbound()) {
+                return;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level == null) {
+                return;
+            }
+            if (mc.level.getPlayerByUUID(packet.uuid()) != null) {
+                SkinUtils.refresh(packet.uuid());
             }
         });
     }

@@ -7,6 +7,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.RenderPlayerEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import org.gradezk.gce.gcemod;
@@ -20,6 +21,12 @@ import org.gradezk.gce.gcemod;
  */
 @EventBusSubscriber(modid = gcemod.MODID, bus = EventBusSubscriber.Bus.GAME, value = Dist.CLIENT)
 public class EditorPlayerHandler {
+
+    @SubscribeEvent
+    public static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        CreationClientGate.clear();
+        EditorLock.close();
+    }
 
     @SubscribeEvent
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
@@ -53,5 +60,10 @@ public class EditorPlayerHandler {
         input.right = false;
         input.jumping = false;
         input.shiftKeyDown = false;
+
+        // Do not let the client-side body fall while the screen covers it.
+        mc.player.setNoGravity(true);
+        mc.player.setDeltaMovement(0.0, 0.0, 0.0);
+        mc.player.setOnGround(true);
     }
 }

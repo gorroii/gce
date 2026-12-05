@@ -1,7 +1,6 @@
 package org.gradezk.gce;
 
 import com.mojang.logging.LogUtils;
-import com.sighs.apricityui.registry.ApricityUIRegistry;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
@@ -30,8 +29,6 @@ public class gcemod {
 
         GCEItems.register(modEventBus);
         GCEMenus.register(modEventBus);
-
-        ApricityUIRegistry.scanPackage("org.gradezk.gce.Client.UI");
 
         modEventBus.addListener(this::onRegisterRenderers);
     }

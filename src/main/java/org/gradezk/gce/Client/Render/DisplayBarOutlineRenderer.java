@@ -18,6 +18,7 @@ import net.minecraft.client.renderer.entity.ItemRenderer;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -77,17 +78,31 @@ public class DisplayBarOutlineRenderer {
             return;
         }
 
-        BlockPos upperPos = blockHit.getBlockPos();
-        BlockState state = level.getBlockState(upperPos);
-        if (!(state.getBlock() instanceof DisplayBarBlock) || !state.getValue(DisplayBarBlock.TOP)) {
+        BlockPos hitPos = blockHit.getBlockPos();
+        BlockState hitState = level.getBlockState(hitPos);
+        BlockPos upperPos;
+        BlockState state;
+        // The hanging items straddle both blocks, so the outline must also trigger when the
+        // crosshair is on the LOWER half (the part of the clothes below the bar block).
+        if (!(hitState.getBlock() instanceof DisplayBarBlock)) {
             return;
+        }
+        if (hitState.getValue(DisplayBarBlock.TOP)) {
+            upperPos = hitPos;
+            state = hitState;
+        } else {
+            upperPos = hitPos.above();
+            state = level.getBlockState(upperPos);
+            if (!(state.getBlock() instanceof DisplayBarBlock) || !state.getValue(DisplayBarBlock.TOP)) {
+                return;
+            }
         }
         if (!(level.getBlockEntity(upperPos.below()) instanceof DisplayBarBlockEntity be)) {
             return;
         }
 
         Direction facing = state.getValue(DisplayBarBlock.FACING);
-        int slot = DisplayBarBlock.grabSlot(be, upperPos, facing, blockHit.getLocation());
+        int slot = DisplayBarBlock.grabSlot(be, upperPos, facing, blockHit.getLocation(), event.getCamera().getPosition());
         if (slot < 0) {
             return;
         }
@@ -135,8 +150,11 @@ public class DisplayBarOutlineRenderer {
         PoseStack pose = new PoseStack();
         BlockPos pos = be.getBlockPos();
         pose.translate(pos.getX(), pos.getY(), pos.getZ());
-        // translate(-0.5) recentres the model the same way the item pass does internally.
+        // Mirror the item pass exactly: applyItemPose, then the HEAD camera transform (which
+        // swaps in the head perspective model for neoforge:separate_transforms items), then
+        // recentre the model to the block origin the same way ItemRenderer.render does.
         DisplayBarRenderer.applyItemPose(pose, facing, slot);
+        model = model.applyTransform(ItemDisplayContext.HEAD, pose, false);
         pose.translate(-0.5f, -0.5f, -0.5f);
         itemRenderer.renderModelLists(model, stack, FULL_LIGHT, OverlayTexture.NO_OVERLAY, pose, buffer);
         BufferUploader.drawWithShader(buffer.buildOrThrow());

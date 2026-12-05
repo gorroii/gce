@@ -6,6 +6,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
+import org.gradezk.gce.Client.CreationClientGate;
 import org.gradezk.gce.Client.Screen.EditorScreen;
 import org.gradezk.gce.Network.Packets.OpenInventoryPacket;
 import org.gradezk.gce.gcemod;
@@ -16,6 +17,8 @@ public class ClientTickHandler {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+
+        CreationClientGate.tick(mc);
 
         // Make sure we're in-game and no screen is open
         if (mc.player == null || mc.screen != null) return;

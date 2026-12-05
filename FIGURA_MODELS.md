@@ -1,0 +1,137 @@
+# Figura model support in GCE
+
+GCE can load native Figura/Blockbench `.bbmodel` avatars directly. The loader,
+renderer, animation player and physics simulation are pure Java and live under
+`org.gradezk.gce.figura`.
+
+## What is implemented
+
+| Piece | Class | Notes |
+| --- | --- | --- |
+| Blockbench parsing | `figura.parsers.FiguraModelLoader` | Cubes and meshes, embedded (`data:image/...`) or external textures, Blockbench 4.x/5.x outliner formats |
+| Model tree | `figura.model.FiguraModelPart` | Groups + elements, pivots, rotations, scale, per-face UVs/normals |
+| Body attachment | `figura.model.ParentType`, `VanillaModelData` | `Head`, `Body`, `LeftArm`, `RightArm`, `LeftLeg`, `RightLeg` follow the vanilla player pose every frame |
+| Rendering | `figura.parsers.FiguraAvatar` | Translucent entity rendering, dynamic textures, per-part visibility |
+| Animations | `figura.animation.*` | Blockbench keyframes (position/rotation/scale), loop/hold/once, linear/step/bezier-ish |
+| Physics | `figura.physics.*` | Port of PhysboneAPI 2.3: `PhysBone*` groups, `BoneEnd*`, `springForce*`, `collider*`, gravity, air resistance, spring force, pendulum + bounce |
+
+The vanilla player model is hidden automatically when the avatar's `script.lua`
+contains `vanilla_model.PLAYER:setVisible(false)` (or the armor equivalent).
+
+## Layering models
+
+Layers are drawn back-to-front:
+
+1. **Base** model (`/gcefigura load`, or auto-discovered from the player folder).
+2. **Manual overlays** (`/gcefigura add`), in the order they were added.
+3. **Editor hair model**, selected by the GCE editor's hair id.
+
+Every `.bbmodel` inside an overlay folder is loaded, so several models can be
+stacked at once.
+
+### Hair layers
+
+When the character editor's hair id is `N`, GCE automatically looks for a 3D
+hair model in these places (first match per root, all matches are stacked):
+
+```
+<config>/gce/figura/hair/hair<N>.bbmodel     <- simplest
+<config>/gce/figura/hair/<N>.bbmodel
+<config>/gce/figura/hair/<N>/**/*.bbmodel
+<base model folder>/hair<N>.bbmodel
+<base model folder parent>/hair<N>.bbmodel
+<game dir>/hair<N>.bbmodel
+<OS Downloads>/hair<N>.bbmodel               <- e.g. Downloads/hair1.bbmodel
+```
+
+So dropping `hair1.bbmodel` next to the base model, next to its folder, or in
+`Downloads` is enough — no command required. Empty results are re-scanned every
+~1.5 s, so adding a file while the game is running also works.
+
+### Hair colour
+
+The editor's hair colour is applied as a tint to every loaded layer (base,
+overlays and hair models). The tint only affects parts whose **name** or
+**texture/material name** contains `hair`, excluding materials containing `band`
+(so e.g. `Hairband.png` keeps its own colours).
+
+## Loading a model
+
+Avatars are ordinary Figura folders, e.g.:
+
+```
+coding_/
+  avatar.json
+  avatar.png
+  model.bbmodel      <- this is what GCE reads
+  script.lua
+  physBoneAPI.lua
+```
+
+GCE ignores the Lua scripts and implements the behaviour (including PhysboneAPI
+auto-generation) in Java.
+
+### In game
+
+```
+/gcefigura load <folder|.bbmodel path>     # replace the base model
+/gcefigura add <folder|.bbmodel path>      # stack an overlay model
+/gcefigura clearoverlays                   # remove manual overlays
+/gcefigura hairmodel <id> <path>           # render <path> when editor hair == id
+/gcefigura hairclear <id>                  # remove explicit hair model paths
+/gcefigura hair                            # show current hair id / colour / folder
+/gcefigura debug                           # show base/hair layers currently loaded
+/gcefigura clear                           # clear base + overlays
+/gcefigura reload                          # re-read all model folders
+/gcefigura list
+```
+
+`<path>` may be absolute, for example:
+
+```
+/gcefigura load C:\Users\gorro\Downloads\coding_
+```
+
+or a folder name relative to the avatar directory.
+
+### Automatic loading
+
+Put a folder named after your Minecraft username (or your UUID) in:
+
+```
+<game dir>/config/gce/figura/<player name>/
+```
+
+It will be loaded the first time that player is rendered. In the dev run this
+is `run/config/gce/figura/`.
+
+## Physics notes
+
+The model is scanned exactly like PhysboneAPI 2.3's `events.entity_init`
+handler:
+
+* Every group whose name starts with `PhysBone`/`physBone` becomes a simulated
+  bone (`PhysBoob`/`physBoob` uses the boob preset).
+* A direct child named `BoneEnd*` supplies the bone length, rest direction and
+  roll offset.
+* A direct child named `springForce*` supplies equilibrium and spring strength.
+* Groups named `collider*` become collision volumes.
+* Each bone's own rotation is forced to `(0, 90, 0)` and children are driven by
+  the pendulum solver, so hair/cloth chains behave like they do in Figura.
+
+If a model has no `PhysBone*` groups this whole system is a no-op.
+
+## Limitations
+
+* Only the base player model is hidden. Armor, cape, elytra and held-item layers
+  still render; the relevant `vanilla_model.*` toggles from `script.lua` are not
+  executed.
+* Lua behaviour (action wheel, events, custom render tasks, particle/sound
+  scripts, etc.) is intentionally not executed. This port only covers models,
+  animation and PhysboneAPI.
+* Bezier keyframes use a smooth approximation rather than exact handle math.
+* Textures and avatars are cached per UUID for the session; `/gcefigura reload`
+  re-reads folders from disk, including the hair model presence cache.
+* Hair tint matches names containing `hair` and sizes are multiplied directly,
+  so it works best with light/grayscale hair textures.
+* `hairmodel` registrations persist in `config/gce/figura/hair_overrides.properties`.

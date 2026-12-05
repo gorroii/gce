@@ -43,8 +43,7 @@ public record SyncEditorPacket(UUID playerUUID, IEditor data) implements CustomP
                     Player targetPlayer = mc.level.getPlayerByUUID(packet.playerUUID);
                     if (targetPlayer != null) {
                         targetPlayer.setData(ClothesDataComponents.PLAYER_EDITOR.get(), packet.data());
-                        SkinUtils.invalidateCache(packet.playerUUID);
-                        SkinUtils.getOrCreateSkin(packet.playerUUID);
+                        SkinUtils.refresh(packet.playerUUID);
                     }
                 }
             }

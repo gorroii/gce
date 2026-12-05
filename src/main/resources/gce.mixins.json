@@ -4,9 +4,13 @@
   "package": "org.gradezk.gce.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "PlayerListMixin",
+    "ServerGamePacketListenerMixin"
   ],
   "client": [
-    "MixinAbstractClientPlayer"
+    "MixinAbstractClientPlayer",
+    "PlayerModelPartMixin",
+    "FiguraLivingEntityRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

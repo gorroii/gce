@@ -29,6 +29,11 @@ public class GCENetwork {
                 RebuildSkinPacket.STREAM_CODEC,
                 RebuildSkinPacket::handle
         );
+        registrar.playToClient(
+                StartCreationPacket.TYPE,
+                StartCreationPacket.STREAM_CODEC,
+                StartCreationPacket::handle
+        );
         registrar.playToServer(
                 OpenInventoryPacket.TYPE,
                 OpenInventoryPacket.STREAM_CODEC,
