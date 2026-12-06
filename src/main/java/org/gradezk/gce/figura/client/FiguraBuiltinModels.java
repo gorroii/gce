@@ -29,8 +29,10 @@ public final class FiguraBuiltinModels {
     private static final Logger LOGGER = LoggerFactory.getLogger("gce-figura");
 
     /** Classpath paths of the bundled default layers, in render order. */
+    public static final String TAIL_MODEL = "assets/gce/figura/default/tail.bbmodel";
+
     private static final List<String> MODELS = new ArrayList<>(List.of(
-            "assets/gce/figura/default/tail.bbmodel"
+            TAIL_MODEL
     ));
 
     private static volatile Boolean enabled;

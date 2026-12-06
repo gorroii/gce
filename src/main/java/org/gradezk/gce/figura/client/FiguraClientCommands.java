@@ -29,8 +29,7 @@ public final class FiguraClientCommands {
     }
 
     @SubscribeEvent
-    public static void onRegisterClientCommands(RegisterClientCommandsEvent event) {
-        CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
+    public static void onRegisterClientCommands(RegisterClientCommandsEvent event) {        CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
         dispatcher.register(Commands.literal("gcefigura")
                 .then(Commands.literal("load")
                         .then(Commands.argument("path", StringArgumentType.greedyString())
@@ -140,6 +139,21 @@ public final class FiguraClientCommands {
                                             "Cleared hair models for id " + id), false);
                                     return 1;
                                 })))
+                .then(Commands.literal("stress")
+                        .then(Commands.literal("stop")
+                                .executes(ctx -> {
+                                    FiguraTailStressTest.stop();
+                                    ctx.getSource().sendSuccess(() -> Component.literal(
+                                            "Stopped the tail stress test"), false);
+                                    return 1;
+                                }))
+                        .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 600))
+                                .executes(ctx -> startStress(ctx,
+                                        IntegerArgumentType.getInteger(ctx, "seconds"), 300))
+                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 1000))
+                                        .executes(ctx -> startStress(ctx,
+                                                IntegerArgumentType.getInteger(ctx, "seconds"),
+                                                IntegerArgumentType.getInteger(ctx, "count"))))))
                 .then(Commands.literal("defaults")
                         .executes(ctx -> {
                             String state = FiguraBuiltinModels.isEnabled() ? "on" : "off";
@@ -193,5 +207,23 @@ public final class FiguraClientCommands {
                             ctx.getSource().sendSuccess(() -> Component.literal(message), false);
                             return 1;
                         })));
+    }
+
+    private static int startStress(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx,
+                                   int seconds, int count) {
+        AbstractClientPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            ctx.getSource().sendFailure(Component.literal("No local player"));
+            return 0;
+        }
+        int actual = FiguraTailStressTest.start(seconds, count,
+                player.getX(), player.getY(), player.getZ());
+        if (actual <= 0) {
+            ctx.getSource().sendFailure(Component.literal("Could not load the bundled tail model"));
+            return 0;
+        }
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "Stress test: " + actual + " rotating tails for " + seconds + " s"), false);
+        return 1;
     }
 }

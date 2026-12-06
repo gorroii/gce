@@ -192,11 +192,38 @@ The bundled tail uses chain inference, body collision, world collision, and
 increased `airResistance` plus extra last-segment damping so it still sways but
 reacts much less to running and jumps.
 
+### Native solver
+
+Bones may be simulated by a bundled Rust library (`rust/gce_physics`) instead of
+the Java reference code. It computes the same motion; it is faster because the
+collider loop and world push-out run natively with no per-frame allocations.
+
+The native library is optional. If it is missing for your OS, fails to load, or
+`-Dgce.nativePhysics=false` is set, the Java solver is used automatically. The
+Gradle build compiles the Rust crate when Cargo is installed; otherwise the mod
+just ships without it. `/gcefigura debug` reports `physics=native` or
+`physics=java` for the player being inspected.
+
 ## F3 physics debug
 
 With the vanilla F3 screen open, the local player's physics is drawn in world
 space: green bone lines, red bones that collided this frame, white tip crosses,
-cyan generated player-body colliders and magenta model `collider*` boxes.
+cyan generated player-body colliders and magenta model `collider*` boxes. A blue
+line reports the physics calculation time in milliseconds for the last frame.
+While the stress test is running, a second blue line reports the total stress
+physics time and microseconds per tail.
+
+## Stress test
+
+```
+/gcefigura stress <seconds> [count]
+/gcefigura stress stop
+```
+
+Spawns `count` (default 300) rotating copies of the bundled tail in a grid around
+the player for the given number of seconds, then deletes them and releases their
+physics state. The F3 blue lines show both the local player's and the stress
+run's physics cost.
 
 ## Rendering notes
 

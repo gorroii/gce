@@ -106,6 +106,9 @@ build/
 # Ignore Gradle GUI config
 gradle-app.setting
 
+# Rust build output
+rust/gce_physics/target/
+
 # Cache of project
 .gradletasknamecache
 

@@ -126,6 +126,14 @@ public final class FiguraPlayerModel {
                 .append(" defaults=").append(getDefaultLayers().size())
                 .append(" overlays=").append(manualOverlays.size())
                 .append(" hairModels=").append(hair.size());
+        boolean nativePhysics = false;
+        for (FiguraAvatar layer : getRenderLayers(player)) {
+            if (layer.getPhysics() != null && layer.getPhysics().isNativeActive()) {
+                nativePhysics = true;
+                break;
+            }
+        }
+        builder.append(" physics=").append(nativePhysics ? "native" : "java");
         for (FiguraAvatar layer : hair) {
             builder.append(" [").append(layer.getName()).append(']');
         }

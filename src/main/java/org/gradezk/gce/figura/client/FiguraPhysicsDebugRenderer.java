@@ -3,6 +3,7 @@ package org.gradezk.gce.figura.client;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -11,6 +12,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.gradezk.gce.figura.model.FiguraModelPart;
 import org.gradezk.gce.figura.parsers.FiguraAvatar;
@@ -23,6 +25,7 @@ import org.joml.Matrix4fStack;
 import org.joml.Vector3f;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * F3 hitbox/debug view for Figura physics.
@@ -41,6 +44,33 @@ import java.util.List;
 public final class FiguraPhysicsDebugRenderer {
 
     private FiguraPhysicsDebugRenderer() {
+    }
+
+    /** Adds the blue "physics ms" line to the vanilla F3 text. */
+    @SubscribeEvent
+    public static void onDebugText(CustomizeGuiOverlayEvent.DebugText event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        double millis = 0.0;
+        for (FiguraAvatar layer : FiguraAvatarRegistry.getModel(mc.player)
+                .getRenderLayers(mc.player)) {
+            PhysBoneManager physics = layer.getPhysics();
+            if (physics != null) {
+                millis += physics.getLastStepMillis();
+            }
+        }
+        event.getLeft().add(ChatFormatting.BLUE + "GCE physics: "
+                + String.format(Locale.ROOT, "%.3f", millis) + " ms");
+        if (FiguraTailStressTest.isActive()) {
+            int count = FiguraTailStressTest.activeCount();
+            double stressMillis = FiguraTailStressTest.getLastUpdateMillis();
+            event.getLeft().add(ChatFormatting.BLUE + "GCE stress(" + count + "): "
+                    + String.format(Locale.ROOT, "%.3f", stressMillis) + " ms ("
+                    + String.format(Locale.ROOT, "%.1f", stressMillis * 1000.0 / count)
+                    + " us/tail)");
+        }
     }
 
     @SubscribeEvent

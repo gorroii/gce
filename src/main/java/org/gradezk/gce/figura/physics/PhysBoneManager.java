@@ -13,6 +13,8 @@ import org.gradezk.gce.figura.model.Vertex;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,11 +34,43 @@ import java.util.Map;
 public final class PhysBoneManager {
 
     private static final float WORLD_SCALE = 1.0666666667f;
+    private static final Logger LOGGER = LoggerFactory.getLogger("gce-figura-physics");
 
     private final List<PhysBone> bones = new ArrayList<>();
     private final List<PhysBoneCollider> colliders = new ArrayList<>();
     private final Map<FiguraModelPart, PhysBone> boneByPart = new HashMap<>();
     private final Map<String, PhysBoneConfig> configByPart = new HashMap<>();
+
+    // Optional Rust solver. When null, the Java reference solver below is used.
+    private NativePhysicsSolver nativeSolver;
+    /** Scratch array shared by every native solve call, see the O_ indices in Rust. */
+    private final float[] nativeIo = new float[NativePhysicsSolver.IO_LENGTH];
+    private float[] nativeColliderData = new float[0];
+    private int[] nativeColliderMasks = new int[0];
+    private float[] nativeWorldBoxes = new float[0];
+    private float[] worldBoxScratch = new float[6 * 64];
+    private boolean nativeEnabled = true;
+    /** Wall-clock time of the last physics update, in nanoseconds. */
+    private long lastStepNanos = 0L;
+
+    /** True when this manager is simulated by the native (Rust) solver. */
+    public boolean isNativeActive() {
+        return nativeSolver != null;
+    }
+
+    /** Duration of the last physics update for this avatar layer, in milliseconds. */
+    public double getLastStepMillis() {
+        return lastStepNanos / 1_000_000.0;
+    }
+
+    /** Releases the native solver state (used by the stress-test cleanup). */
+    public void close() {
+        if (nativeSolver != null) {
+            nativeSolver.close();
+            nativeSolver = null;
+        }
+        nativeEnabled = false;
+    }
 
     // PhysboneAPI keeps a short history of render deltas and deliberately uses
     // older ones for velocity/integration (see RENDER + POST_RENDER in the Lua).
@@ -73,6 +107,9 @@ public final class PhysBoneManager {
         manager.scanPart(root);
         if (manager.hasBodyCollision()) {
             manager.addPlayerBodyColliders(root);
+        }
+        if (!manager.bones.isEmpty() && manager.nativeEnabled) {
+            manager.nativeSolver = NativePhysicsSolver.create();
         }
         return manager;
     }
@@ -388,8 +425,11 @@ public final class PhysBoneManager {
     public void update(FiguraModelPart root, VanillaModelData vanilla, double timeTicks,
                        Matrix4f modelToWorld) {
         if (bones.isEmpty() && colliders.isEmpty()) {
+            lastStepNanos = 0L;
             return;
         }
+        lastStepNanos = 0L;
+        long stepStart = System.nanoTime();
 
         // The Lua driver computes deltaTime = time - lastDelta and returns when
         // it is zero (e.g. when the entity is rendered twice in one frame).
@@ -419,6 +459,17 @@ public final class PhysBoneManager {
             updateColliderBox(collider, collider.part.worldMatrix);
         }
 
+        if (nativeSolver != null) {
+            try {
+                uploadNativeFrame();
+            } catch (Throwable t) {
+                LOGGER.warn("Native physics upload failed; falling back to the Java solver", t);
+                nativeSolver.close();
+                nativeSolver = null;
+                nativeEnabled = false;
+            }
+        }
+
         float lastest = (float) lastestDeltaTime;
         float laster = (float) lasterDeltaTime;
 
@@ -432,6 +483,7 @@ public final class PhysBoneManager {
         lasterDeltaTime = lastDeltaTime;
         lastDeltaTime = dt;
         lastDelta = timeTicks;
+        lastStepNanos = System.nanoTime() - stepStart;
     }
 
     /**
@@ -517,7 +569,265 @@ public final class PhysBoneManager {
         collider.faceSize[face].set(sx, sy, sz);
     }
 
+    /**
+     * Uploads this frame's collider faces and world block boxes to the native
+     * solver. Colliders are rebuilt every frame because body colliders follow
+     * the vanilla limb animation.
+     */
+    private void uploadNativeFrame() {
+        int count = colliders.size();
+        int needed = count * 6 * 15;
+        if (nativeColliderData.length != needed) {
+            nativeColliderData = new float[needed];
+        }
+        if (nativeColliderMasks.length != count) {
+            nativeColliderMasks = new int[count];
+        }
+        int o = 0;
+        for (int ci = 0; ci < count; ci++) {
+            PhysBoneCollider collider = colliders.get(ci);
+            int mask = 0;
+            for (int face = 0; face < 6; face++) {
+                if (collider.faces[face]) {
+                    mask |= 1 << face;
+                }
+                Vector3f pos = collider.facePos[face];
+                nativeColliderData[o++] = pos.x;
+                nativeColliderData[o++] = pos.y;
+                nativeColliderData[o++] = pos.z;
+                Vector3f[] normals = collider.faceNormals[face];
+                for (Vector3f normal : normals) {
+                    nativeColliderData[o++] = normal.x;
+                    nativeColliderData[o++] = normal.y;
+                    nativeColliderData[o++] = normal.z;
+                }
+                Vector3f size = collider.faceSize[face];
+                nativeColliderData[o++] = size.x;
+                nativeColliderData[o++] = size.y;
+                nativeColliderData[o++] = size.z;
+            }
+            nativeColliderMasks[ci] = mask;
+        }
+
+        collectWorldBoxes();
+        nativeSolver.setFrame(nativeColliderData, nativeColliderMasks, nativeWorldBoxes);
+    }
+
+    /**
+     * Snapshots world block collision boxes near the simulated bones. The
+     * native solver re-samples each bone against this list, so the expensive
+     * {@code getCollisionShape} calls happen once per frame instead of once per
+     * sample point. The snapshot is inflated by the longest bone plus a block
+     * of margin to cover the whole pendulum swing.
+     */
+    private void collectWorldBoxes() {
+        boolean any = false;
+        float maxLength = 0f;
+        float maxRadius = 0f;
+        for (PhysBone bone : bones) {
+            if (bone.worldCollision) {
+                any = true;
+                maxLength = Math.max(maxLength, bone.length / 16f / WORLD_SCALE);
+                maxRadius = Math.max(maxRadius, bone.collisionRadius);
+            }
+        }
+        if (!any) {
+            if (nativeWorldBoxes.length != 0) {
+                nativeWorldBoxes = new float[0];
+            }
+            return;
+        }
+        Level level = Minecraft.getInstance().level;
+        if (level == null) {
+            if (nativeWorldBoxes.length != 0) {
+                nativeWorldBoxes = new float[0];
+            }
+            return;
+        }
+
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float maxZ = Float.NEGATIVE_INFINITY;
+        boolean havePoint = false;
+        for (PhysBone bone : bones) {
+            if (!bone.worldCollision || !bone.initialized) {
+                continue;
+            }
+            if (isFinite(bone.worldBase)) {
+                minX = Math.min(minX, bone.worldBase.x);
+                minY = Math.min(minY, bone.worldBase.y);
+                minZ = Math.min(minZ, bone.worldBase.z);
+                maxX = Math.max(maxX, bone.worldBase.x);
+                maxY = Math.max(maxY, bone.worldBase.y);
+                maxZ = Math.max(maxZ, bone.worldBase.z);
+                havePoint = true;
+            }
+            if (isFinite(bone.pos)) {
+                minX = Math.min(minX, bone.pos.x);
+                minY = Math.min(minY, bone.pos.y);
+                minZ = Math.min(minZ, bone.pos.z);
+                maxX = Math.max(maxX, bone.pos.x);
+                maxY = Math.max(maxY, bone.pos.y);
+                maxZ = Math.max(maxZ, bone.pos.z);
+                havePoint = true;
+            }
+        }
+        if (!havePoint) {
+            if (nativeWorldBoxes.length != 0) {
+                nativeWorldBoxes = new float[0];
+            }
+            return;
+        }
+
+        float margin = maxLength + maxRadius + 1f;
+        BlockPos min = BlockPos.containing(minX - margin, minY - margin, minZ - margin);
+        BlockPos max = BlockPos.containing(maxX + margin, maxY + margin, maxZ + margin);
+        long volume = (long) (max.getX() - min.getX() + 1)
+                * (max.getY() - min.getY() + 1)
+                * (max.getZ() - min.getZ() + 1);
+        if (volume <= 0 || volume > 32768L) {
+            if (nativeWorldBoxes.length != 0) {
+                nativeWorldBoxes = new float[0];
+            }
+            return;
+        }
+
+        float[] out = worldBoxScratch;
+        int n = 0;
+        int maxFloats = 6 * 8192;
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+            if (shape.isEmpty()) {
+                continue;
+            }
+            if (n + 6 > out.length) {
+                if (out.length >= maxFloats) {
+                    break;
+                }
+                out = java.util.Arrays.copyOf(out, Math.min(out.length * 2, maxFloats));
+            }
+            AABB box = shape.bounds().move(pos);
+            out[n++] = (float) box.minX;
+            out[n++] = (float) box.minY;
+            out[n++] = (float) box.minZ;
+            out[n++] = (float) box.maxX;
+            out[n++] = (float) box.maxY;
+            out[n++] = (float) box.maxZ;
+        }
+        worldBoxScratch = out;
+        if (nativeWorldBoxes.length != n) {
+            nativeWorldBoxes = new float[n];
+        }
+        System.arraycopy(out, 0, nativeWorldBoxes, 0, n);
+    }
+
+    private static boolean isFinite(Vector3f v) {
+        return Float.isFinite(v.x) && Float.isFinite(v.y) && Float.isFinite(v.z);
+    }
+
     private void simulate(PhysBone bone, float lastestDelta, float lasterDelta) {
+        if (nativeSolver != null) {
+            try {
+                simulateNative(bone, lastestDelta, lasterDelta);
+                return;
+            } catch (Throwable t) {
+                // A broken native library must never take the game down.
+                LOGGER.warn("Native physics failed; falling back to the Java solver", t);
+                nativeSolver.close();
+                nativeSolver = null;
+                nativeEnabled = false;
+            }
+        }
+        simulateJava(bone, lastestDelta, lasterDelta);
+    }
+
+    private void simulateNative(PhysBone bone, float lastestDelta, float lasterDelta) {
+        float[] b = nativeIo;
+        Vector3f base = bone.worldBase;
+        b[0] = base.x;
+        b[1] = base.y;
+        b[2] = base.z;
+        b[3] = bone.pos.x;
+        b[4] = bone.pos.y;
+        b[5] = bone.pos.z;
+        b[6] = bone.velocity.x;
+        b[7] = bone.velocity.y;
+        b[8] = bone.velocity.z;
+        b[9] = bone.initialized ? 1f : 0f;
+        b[10] = bone.mass;
+        b[11] = bone.length;
+        b[12] = bone.gravity;
+        b[13] = bone.airResistance;
+        b[14] = bone.simSpeed;
+        b[15] = bone.equilibrium.x;
+        b[16] = bone.equilibrium.y;
+        b[17] = bone.equilibrium.z;
+        b[18] = bone.springForce;
+        b[19] = bone.force.x;
+        b[20] = bone.force.y;
+        b[21] = bone.force.z;
+        b[22] = bone.rotMod.x;
+        b[23] = bone.rotMod.y;
+        b[24] = bone.rotMod.z;
+        b[25] = bone.vecMod.x;
+        b[26] = bone.vecMod.y;
+        b[27] = bone.vecMod.z;
+        b[28] = bone.rollMod;
+        b[29] = bone.nodeStart;
+        b[30] = bone.nodeEnd;
+        b[31] = bone.nodeDensity;
+        b[32] = bone.nodeRadius;
+        b[33] = bone.bounce;
+        b[34] = bone.worldCollision ? 1f : 0f;
+        b[35] = bone.collisionRadius;
+        b[36] = lastestDelta;
+        b[37] = lasterDelta;
+        packMatrix(bone.worldMatrix, b, 38);
+
+        long blacklist = 0L;
+        if (!bone.colliderBlacklist.isEmpty()) {
+            for (int i = 0; i < colliders.size() && i < 64; i++) {
+                if (bone.colliderBlacklist.contains(colliders.get(i).id)) {
+                    blacklist |= 1L << i;
+                }
+            }
+        }
+
+        nativeSolver.solve(b, blacklist);
+
+        bone.pos.set(b[3], b[4], b[5]);
+        bone.velocity.set(b[6], b[7], b[8]);
+        bone.initialized = b[9] != 0f;
+        bone.collided = b[54] != 0f;
+        if (b[57] != 0f) {
+            applyChildren(bone, b[55], b[56]);
+        }
+    }
+
+    /** Packs a JOML matrix as 16 column-major floats (m00, m01, ... m33). */
+    private static void packMatrix(Matrix4f m, float[] out, int offset) {
+        out[offset] = m.m00();
+        out[offset + 1] = m.m01();
+        out[offset + 2] = m.m02();
+        out[offset + 3] = m.m03();
+        out[offset + 4] = m.m10();
+        out[offset + 5] = m.m11();
+        out[offset + 6] = m.m12();
+        out[offset + 7] = m.m13();
+        out[offset + 8] = m.m20();
+        out[offset + 9] = m.m21();
+        out[offset + 10] = m.m22();
+        out[offset + 11] = m.m23();
+        out[offset + 12] = m.m30();
+        out[offset + 13] = m.m31();
+        out[offset + 14] = m.m32();
+        out[offset + 15] = m.m33();
+    }
+
+    private void simulateJava(PhysBone bone, float lastestDelta, float lasterDelta) {
         Matrix4f worldMat = bone.worldMatrix;
         Vector3f base = bone.worldBase;
         bone.collided = false;

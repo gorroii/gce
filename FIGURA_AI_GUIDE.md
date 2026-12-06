@@ -44,7 +44,8 @@ keep the renderer and physics stable.
 | `client/FiguraBuiltinModels.java` | List of bundled default models and the enable flag. |
 | `client/FiguraPlayerModel.java` | Layer stack for one player: base, defaults, manual overlays, hair. |
 | `client/FiguraAvatarRegistry.java` | Per-UUID cache, auto-discovery, hair overrides. |
-| `physics/PhysBoneManager.java` | Scans bones/colliders and runs the pendulum simulation. |
+| `physics/PhysBoneManager.java` | Scans bones/colliders and runs the pendulum simulation (Java fallback + native bridge). |
+| `physics/NativePhysicsSolver.java` | Loads the optional Rust JNI library and owns one native state handle. |
 | `physics/PhysBonePreset.java` | Named preset registry and preset values. |
 | `physics/PhysBone.java` | One simulated bone's runtime state. |
 | `mixin/FiguraLivingEntityRendererMixin.java` | Hooks after vanilla `setupAnim`; updates and renders the stack. |
@@ -113,6 +114,44 @@ slim/wide skins) instead of using fixed guesses.
 Hitting a block pushes the tip out along the nearest block face while keeping
 the bone length, so the tail slides/bends instead of shortening or snapping.
 `collisionRadius` is the probe radius. There is no angle clamp.
+
+## Native Rust solver
+
+The per-bone numeric solve (integration, node-vs-collider-face loop, world
+push-out) has a Rust implementation in `rust/gce_physics`. The Java code keeps
+the model-tree traversal and matrix math because those depend on Figura's render
+order; only the hot numeric part crosses JNI.
+
+* `rust/gce_physics/src/lib.rs` is a direct port of
+  `PhysBoneManager.simulate` with no rendering dependencies.
+* One JNI call per bone per frame. Colliders and nearby world block boxes are
+  uploaded once per frame per avatar, not per bone.
+* `PhysBoneManager.uploadNativeFrame()` packs the six faces of every collider
+  and a snapshot of nearby block AABBs (`collectWorldBoxes`).
+* `PhysBoneManager.simulateNative()` packs one bone into a `float[64]` whose
+  offsets match the `O_*` constants in Rust, calls the solver and unpacks
+  `pos`, `velocity`, `pitch`, `yaw` and the collision flag.
+* The Rust path is verified against the Java path with random bones and a
+  collider; both produce the same motion (differences are float-rounding only).
+
+Build: `cargo build --release` in `rust/gce_physics`, or just run the normal
+Gradle build. `build.gradle` runs Cargo when available and stages the library
+under `assets/gce/natives/<os>-<arch>/`. Supported classifiers today:
+`windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos-x86_64`,
+`macos-aarch64` (only the host is built automatically).
+
+Runtime loading: `NativePhysicsSolver` first tries `java.library.path`, then
+extracts the bundled library to `config/gce/natives/<classifier>/`.
+
+Fallbacks, in order:
+
+1. `-Dgce.nativePhysics=false` forces the Java solver.
+2. Missing binary for the platform or any load error keeps the Java solver.
+3. A native exception disables the backend for that avatar and logs a warning.
+
+The Java solver is the reference implementation. Any change to the physics
+algorithm must be made in **both** `simulateJava` and `lib.rs`, or the native
+path will diverge from the fallback.
 
 ## Sidecar schema (`<name>.physics.json`)
 
@@ -185,6 +224,8 @@ Open the vanilla F3 screen to see the local player's physics:
 * white cross = bone tip
 * cyan box = generated player body collider
 * magenta box = `collider*` box from the model
+* blue text `GCE physics: X ms` = wall-clock time of the last physics
+  update (summed over the local player's layers, Java + native)
 
 The renderer is `figura.client.FiguraPhysicsDebugRenderer`. It only runs when
 `Minecraft.getDebugOverlay().showDebugScreen()` is true.
@@ -197,8 +238,15 @@ The renderer is `figura.client.FiguraPhysicsDebugRenderer`. It only runs when
 /gcefigura defaults          show bundled default state
 /gcefigura defaults on|off   toggle bundled default layers
 /gcefigura debug             base/default/overlay/hair counts
+/gcefigura stress <s> [n]    spawn n rotating stress tails (default 300) for s seconds
+/gcefigura stress stop       remove stress tails immediately
 /gcefigura reload            reload everything
 ```
+
+The stress command creates client-side actors, not server entities: each one
+owns a fresh `FiguraAvatar` with its own physics/native state, so the workload is
+real per-tail simulation. When the timer ends (or `stress stop` runs) the
+avatars are dropped and their native solvers are closed.
 
 Settings live in `config/gce/figura/default_models.properties`.
 
@@ -215,3 +263,6 @@ Before calling a model change done:
    sidecar must leave the model static.
 7. Check `debug` in game: the default count is > 0 and hair/overlay counts are
    unchanged.
+8. Physics changes: keep `simulateJava` and `rust/gce_physics/src/lib.rs`
+   numerically identical, then run `cargo build --release` and
+   `gradlew compileJava`.
