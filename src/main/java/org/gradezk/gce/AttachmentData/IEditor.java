@@ -5,7 +5,9 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import org.gradezk.gce.Utils.ColorUtils;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class IEditor {
 
@@ -13,7 +15,6 @@ public class IEditor {
     public static final int DEFAULT_COLOR_HAIR = 0xD2A679;
     public static final int DEFAULT_COLOR_EYE  = 0xD2A679;
     public static final String DEFAULT_GENDER  = "female";
-    public static final String DEFAULT_RACE    = "human";
 
     public static final IEditor DEFAULT = new IEditor(
             false,
@@ -24,7 +25,8 @@ public class IEditor {
             0,
             0,
             DEFAULT_GENDER,
-            List.of()
+            List.of(),
+            Map.of()
     );
 
     private boolean done;
@@ -36,18 +38,17 @@ public class IEditor {
     private int facial_hair;
     private String gender;
     private List<TattooLayer> tattoos;
-    private String race;
+
+    /**
+     * Free-form extensions supplied by content mods (races, backgrounds, …).
+     * Keeping this generic means GCE does not need to know about those concepts
+     * while still persisting and syncing them with the rest of the sheet.
+     */
+    private final Map<String, String> traits;
 
     public IEditor(boolean done, int skinColor, int hairColor, int eyeColor,
                    int hair, int oldHair, int facial_hair, String gender,
-                   List<TattooLayer> tattoos) {
-        this(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair,
-                gender, tattoos, DEFAULT_RACE);
-    }
-
-    public IEditor(boolean done, int skinColor, int hairColor, int eyeColor,
-                   int hair, int oldHair, int facial_hair, String gender,
-                   List<TattooLayer> tattoos, String race) {
+                   List<TattooLayer> tattoos, Map<String, String> traits) {
         this.done       = done;
         this.skinColor  = skinColor;
         this.hairColor  = hairColor;
@@ -57,7 +58,7 @@ public class IEditor {
         this.facial_hair = facial_hair;
         this.gender     = (gender != null && !gender.isEmpty()) ? gender : DEFAULT_GENDER;
         this.tattoos    = tattoos != null ? new ArrayList<>(tattoos) : new ArrayList<>();
-        this.race       = (race != null && !race.isBlank()) ? race : DEFAULT_RACE;
+        this.traits     = traits != null ? Map.copyOf(traits) : Map.of();
     }
 
     public static final Codec<IEditor> CODEC = RecordCodecBuilder.create(instance ->
@@ -72,8 +73,8 @@ public class IEditor {
                     Codec.STRING.fieldOf("gender").forGetter(IEditor::getGender),
                     Codec.list(TattooLayer.CODEC).optionalFieldOf("tattoos", List.of())
                             .forGetter(IEditor::getTattoos),
-                    Codec.STRING.optionalFieldOf("race", DEFAULT_RACE)
-                            .forGetter(IEditor::getRace)
+                    Codec.unboundedMap(Codec.STRING, Codec.STRING).optionalFieldOf("traits", Map.of())
+                            .forGetter(IEditor::getTraits)
             ).apply(instance, IEditor::new)
     );
 
@@ -89,38 +90,48 @@ public class IEditor {
     public boolean isFemale()     { return "female".equalsIgnoreCase(gender); }
     public boolean isMale()       { return "male".equalsIgnoreCase(gender); }
     public List<TattooLayer> getTattoos() { return tattoos; }
-    public String getRace()       { return race; }
+    public Map<String, String> getTraits() { return traits; }
+
+    public String getTrait(String key, String fallback) {
+        return traits.getOrDefault(key, fallback);
+    }
 
     // Withers
     public IEditor withDone(boolean done) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withSkinColor(int skinColor) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withHairColor(int hairColor) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withEyeColor(int eyeColor) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withHair(int hair) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withOldHair(int oldHair) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withFacialHair(int facial_hair) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withGender(String gender) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
     public IEditor withTattoos(List<TattooLayer> tattoos) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, traits);
     }
-    public IEditor withRace(String race) {
-        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, race);
+    public IEditor withTrait(String key, String value) {
+        Map<String, String> next = new HashMap<>(traits);
+        if (value == null) {
+            next.remove(key);
+        } else {
+            next.put(key, value);
+        }
+        return new IEditor(done, skinColor, hairColor, eyeColor, hair, oldHair, facial_hair, gender, tattoos, next);
     }
 
     // Hex helpers

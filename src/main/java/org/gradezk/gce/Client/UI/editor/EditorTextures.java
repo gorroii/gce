@@ -37,7 +37,6 @@ public final class EditorTextures {
     public static final ResourceLocation SELECTED_FRAME = tex("selected_frame");
 
     public static final ResourceLocation ICON_BODY = tex("icon_body");
-    public static final ResourceLocation ICON_RACE = tex("icon_race");
     public static final ResourceLocation ICON_HAIR = tex("icon_hair");
     public static final ResourceLocation ICON_TATTOOS = tex("icon_tattoos");
     public static final ResourceLocation MEDALLION = tex("medallion");

@@ -17,6 +17,12 @@ public final class PhysBoneConfig {
     public String preset = "physBone";
     /** Create a bone even when the part name does not start with a preset prefix. */
     public boolean create = false;
+    /**
+     * Opt-in to chain inference (next child group supplies length/rest
+     * direction, and the inferred direction becomes the spring equilibrium).
+     * Off by default so existing rope/breast models keep their old behaviour.
+     */
+    public boolean chain = false;
     public final Map<String, float[]> values = new HashMap<>();
 
     public PhysBoneConfig(String part) {

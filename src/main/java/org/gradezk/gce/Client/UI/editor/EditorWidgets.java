@@ -260,7 +260,7 @@ public final class EditorWidgets {
         });
     }
 
-    /** Wrapping row used by every option grid (hair, race, swatches, tattoos). */
+    /** Wrapping row used by every option grid (hair, swatches, tattoos). */
     public static UIElement wrapGrid(float gap) {
         return new UIElement().layout(layout -> {
             layout.flexDirection(FlexDirection.ROW);

@@ -8,21 +8,22 @@ import com.lowdragmc.lowdraglib2.gui.ui.style.BasicStyle;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.util.Mth;
 import org.gradezk.gce.Client.UI.editor.EditorWidgets;
+import org.gradezk.gce.api.editor.SkinTonePalettes;
 import org.joml.Vector2f;
 
 import java.util.function.IntConsumer;
 
 /**
  * Flat skin-tone selector. The ramp and marker are drawn procedurally from the
- * preset colours, so the widget needs no art assets and scales with the HUD.
+ * palette stops, so the widget needs no art assets and scales with the HUD.
+ * The palette can be swapped per sheet through {@link #setPalette(int[])}.
  */
 public final class SkinToneSliderElement extends UIElement {
 
-    public static final int[] TONES = {
-            0xF8D8B8, 0xF0C8A0, 0xE7B98B, 0xD9A97E, 0xCB9B70,
-            0xBC8B5F, 0xA9774A, 0x8F5F38, 0x774A29, 0x59351C
-    };
+    /** Natural tones, kept for callers that want the default ramp directly. */
+    public static final int[] TONES = SkinTonePalettes.DEFAULT;
 
+    private int[] palette = SkinTonePalettes.DEFAULT;
     private float position = 0.5F;
     private boolean dragging;
     private IntConsumer onChange = color -> {
@@ -36,6 +37,12 @@ public final class SkinToneSliderElement extends UIElement {
 
     public void setOnChange(IntConsumer onChange) {
         this.onChange = onChange;
+    }
+
+    public void setPalette(int[] palette) {
+        if (palette != null && palette.length >= 2) {
+            this.palette = palette;
+        }
     }
 
     public void setColor(int color) {
@@ -112,24 +119,11 @@ public final class SkinToneSliderElement extends UIElement {
         graphics.fill(mx - mw, top + 1, mx + mw, bottom - 1, 0xFFFFFFFF);
     }
 
-    private static int positionToColor(float pos) {
-        pos = Mth.clamp(pos, 0.0F, 1.0F);
-        int segments = TONES.length - 1;
-        float scaled = pos * segments;
-        int index = (int) scaled;
-        if (index >= segments) {
-            return TONES[TONES.length - 1];
-        }
-        float t = scaled - index;
-        int c1 = TONES[index];
-        int c2 = TONES[index + 1];
-        int r = Mth.lerpInt(t, (c1 >> 16) & 0xFF, (c2 >> 16) & 0xFF);
-        int g = Mth.lerpInt(t, (c1 >> 8) & 0xFF, (c2 >> 8) & 0xFF);
-        int b = Mth.lerpInt(t, c1 & 0xFF, c2 & 0xFF);
-        return (r << 16) | (g << 8) | b;
+    private int positionToColor(float pos) {
+        return SkinTonePalettes.sample(palette, pos);
     }
 
-    private static float colorToPosition(int color) {
+    private float colorToPosition(int color) {
         int r = (color >> 16) & 0xFF;
         int g = (color >> 8) & 0xFF;
         int b = color & 0xFF;

@@ -1,0 +1,217 @@
+# AI guide: Figura models, layers and physics
+
+This file is for an AI (or a human in a hurry) editing the Figura subsystem.
+Read it before touching `org.gradezk.gce.figura.*`. It lists the invariants that
+keep the renderer and physics stable.
+
+## What exists now
+
+* A bundled `tail.bbmodel` renders on **every player by default**.
+* Default layers are loaded from the mod jar, not from disk.
+* Physics presets are named and extensible (`standard`, `boob`, `tail`, `hair`,
+  `skirt`, `cape`).
+* Textures are automatically split between cutout and translucent rendering.
+* `/gcefigura defaults on|off` toggles the bundled layers.
+
+## Do not break these rules
+
+1. **Never share a `FiguraAvatar` instance between players.** Animation and
+   physics update mutable state. `FiguraBuiltinModels.loadLayers()` creates a
+   fresh avatar per player on purpose.
+2. **Texture sets are immutable after load and may be shared.** The loader
+   caches textures per bundled resource; do not mutate `FiguraTextureSet` or
+   `FiguraTexture` at render time.
+3. **Only the base model may hide the vanilla player.** `hideVanilla` is true
+   only when a `script.lua` calls `vanilla_model.PLAYER:setVisible(false)`.
+   Defaults and overlays must never hide the body.
+4. **Physics mutates the model tree.** `PhysBoneManager.scan()` forces bone
+   rotations to `(0, 90, 0)` and hides collider parts. Do not re-scan a tree
+   that is already being rendered every frame.
+5. **A layer with no `PhysBone*` names is inert.** Do not make every group with
+   a common name (`Tail`, `Hair`) a bone implicitly; opt in with a sidecar.
+6. **Legacy names are frozen.** `PhysBone*` always means the standard preset and
+   `PhysBoob*` the boob preset. Named presets are selected only through the
+   sidecar `preset` field so rope/breast models keep working.
+6. **Keep Blockbench pixel units.** The renderer divides by 16 at the root.
+   Do not convert model coordinates to blocks inside parts.
+
+## File map
+
+| File | Responsibility |
+| --- | --- |
+| `parsers/FiguraModelLoader.java` | Parses `.bbmodel` + texture + sidecar. Supports filesystem and classpath models. |
+| `parsers/FiguraAvatar.java` | Per-player update/render of one avatar. Chooses cutout vs translucent per texture. |
+| `client/FiguraBuiltinModels.java` | List of bundled default models and the enable flag. |
+| `client/FiguraPlayerModel.java` | Layer stack for one player: base, defaults, manual overlays, hair. |
+| `client/FiguraAvatarRegistry.java` | Per-UUID cache, auto-discovery, hair overrides. |
+| `physics/PhysBoneManager.java` | Scans bones/colliders and runs the pendulum simulation. |
+| `physics/PhysBonePreset.java` | Named preset registry and preset values. |
+| `physics/PhysBone.java` | One simulated bone's runtime state. |
+| `mixin/FiguraLivingEntityRendererMixin.java` | Hooks after vanilla `setupAnim`; updates and renders the stack. |
+
+## Render order
+
+```
+base avatar (may hide vanilla body)
+  -> bundled defaults (tail)
+  -> manual overlays (/gcefigura add)
+  -> editor hair layers
+```
+
+All layers use the same pose stack and `VanillaModelData`. A layer whose groups
+are named `Body`, `Head`, `LeftArm`, ... follows the vanilla part transforms via
+`ParentType`.
+
+## Add a bundled default model
+
+1. Put the exported model in
+   `src/main/resources/assets/gce/figura/default/<name>.bbmodel`.
+   Embed the texture in the `.bbmodel` (Blockbench "Embed Texture") so no
+   external path is needed. External `texture.relative_path` also works from
+   the same resource directory.
+2. Optional physics: add `<name>.physics.json` next to it (schema below).
+3. Add the classpath path to `FiguraBuiltinModels.MODELS`:
+   ```java
+   "assets/gce/figura/default/tail.bbmodel",
+   "assets/gce/figura/default/your_model.bbmodel"
+   ```
+4. Build with `gradlew processResources` and confirm the file exists under
+   `build/resources/main/assets/gce/figura/default/`.
+
+The list order is the draw order. A default layer is created once per player.
+Addons can append a layer at runtime with
+`FiguraBuiltinModels.register("assets/yourmod/path.bbmodel")`.
+
+## Add a physics preset
+
+1. Add a factory method in `PhysBonePreset`, e.g.
+   ```java
+   public static PhysBonePreset wing() { ... }
+   ```
+2. Register it in the static block:
+   ```java
+   register("wing", PhysBonePreset::wing);
+   ```
+3. Use it from a sidecar (`"preset": "wing"`). Do not add new magic group-name
+   prefixes: `PhysBone*` and `PhysBoob*` are reserved for compatibility.
+
+Preset values are copied into each `PhysBone` by `applyPreset`; the sidecar
+`set` block can override any field afterwards.
+
+`airResistance` and `simSpeed` control how quickly the tail loses energy and
+how far it travels per frame. Increasing air resistance or lowering sim speed
+makes it calmer. The tail preset uses `airResistance = 2.6`, `simSpeed = 0.72`;
+the bundled sidecar adds extra damping to the last segment so the tip does not
+flop.
+
+`bodyCollision` (default false) adds invisible collider boxes for the vanilla
+player torso, head, arms and legs. Their size/pivot is rebuilt every frame from
+the real vanilla `ModelPart` cubes, so they follow the actual limbs (including
+slim/wide skins) instead of using fixed guesses.
+
+`worldCollision` (default false) collides the bone tip with world block shapes.
+Hitting a block pushes the tip out along the nearest block face while keeping
+the bone length, so the tail slides/bends instead of shortening or snapping.
+`collisionRadius` is the probe radius. There is no angle clamp.
+
+## Sidecar schema (`<name>.physics.json`)
+
+```json
+{
+  "bones": [
+    {
+      "part": "Tail",
+      "preset": "tail",
+      "create": true,
+      "chain": true,
+      "set": {
+        "airResistance": 2.6,
+        "simSpeed": 0.72,
+        "bodyCollision": 1
+      }
+    }
+  ]
+}
+```
+
+* `part` must match the **group name** exactly.
+* `create: true` makes a bone even when the name has no `PhysBone` prefix.
+* `chain: true` opts into chain inference (see below). Off by default so
+  legacy rope/breast models are untouched.
+* `preset` defaults to `physBone`; see the `PhysBonePreset` registry.
+* `set` keys are lower-case setter names (`mass`, `simspeed`, `airresistance`,
+  `springforce`, `bodycollision`, `worldcollision`, `collisionradius`,
+  `noderadius`, `vecmod`, ...). Unknown keys are ignored.
+
+### Bone length and rest direction
+
+If a bone has a direct child group named `BoneEnd*`, that child supplies length
+and rest direction (PhysboneAPI behaviour). Only when `chain: true` is set and
+there is no `BoneEnd` child does the manager infer it:
+
+1. the next child **group** (not a cube/mesh) in the chain, or
+2. the centre of the farthest child cube for the last segment.
+
+With `chain: true`, `springForce != 0`, and no explicit `springForce*` child,
+the inferred rest direction becomes the spring equilibrium. This is what keeps
+the bundled tail from collapsing straight down. Without `chain: true` the old
+PhysboneAPI behaviour is preserved exactly.
+
+## Physics naming conventions
+
+| Name | Meaning |
+| --- | --- |
+| `PhysBone*` | Bone with the standard preset (legacy, unchanged) |
+| `PhysBoob*` | Boob preset (legacy, unchanged) |
+| `BoneEnd*` | Optional length/direction marker (direct child) |
+| `springForce*` | Optional equilibrium/strength marker (direct child) |
+| `collider*` | Cube becomes a collision volume and is hidden |
+
+New presets are chosen only by the sidecar `preset` field.
+
+## Render types
+
+`FiguraTexture` records whether its pixels are semi-transparent. Opaque
+textures render with `entityCutout`; only semi-transparent textures use
+`entityTranslucent`. If you add a custom render type, do it per part through
+`PartCustomization.primaryRenderType`; children inherit it.
+
+## F3 debug view
+
+Open the vanilla F3 screen to see the local player's physics:
+
+* green line = simulated bone (`worldBase` -> `pos`)
+* red line = bone that hit a collider this frame
+* white cross = bone tip
+* cyan box = generated player body collider
+* magenta box = `collider*` box from the model
+
+The renderer is `figura.client.FiguraPhysicsDebugRenderer`. It only runs when
+`Minecraft.getDebugOverlay().showDebugScreen()` is true.
+
+## Commands
+
+```
+/gcefigura load <path>       replace the base avatar
+/gcefigura add <path>        stack a manual overlay
+/gcefigura defaults          show bundled default state
+/gcefigura defaults on|off   toggle bundled default layers
+/gcefigura debug             base/default/overlay/hair counts
+/gcefigura reload            reload everything
+```
+
+Settings live in `config/gce/figura/default_models.properties`.
+
+## Verification checklist
+
+Before calling a model change done:
+
+1. `gradlew compileJava` succeeds.
+2. `gradlew processResources` contains the new `.bbmodel` and sidecar.
+3. The model opens in Blockbench and its texture is embedded.
+4. Group names match the sidecar `part` names exactly.
+5. The layer does not set `hideVanilla` (no `script.lua` is the normal case).
+6. If physics looks wrong, test both with and without the sidecar: an empty
+   sidecar must leave the model static.
+7. Check `debug` in game: the default count is > 0 and hair/overlay counts are
+   unchanged.

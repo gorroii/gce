@@ -24,6 +24,11 @@ public final class FiguraTextureSet {
         return primary;
     }
 
+    /** True when the primary texture needs alpha blending instead of cutout. */
+    public boolean isSemiTransparent() {
+        return primary != null && primary.isSemiTransparent();
+    }
+
     public void setPrimary(FiguraTexture primary) {
         this.primary = primary;
     }

@@ -50,6 +50,8 @@ public final class FiguraModelLoader {
 
     private static final Gson GSON = new GsonBuilder().create();
     private static final AtomicInteger TEXTURE_COUNTER = new AtomicInteger();
+    /** Classpath models reuse their registered textures across players. */
+    private static final Map<String, TextureData> RESOURCE_TEXTURES = new HashMap<>();
 
     private static final Map<String, float[][]> FACE_DATA = Map.of(
             "n", new float[][]{{1, 0, 0}, {0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, -1}},
@@ -77,6 +79,28 @@ public final class FiguraModelLoader {
             modelFile = findModelFile(folder);
         }
         String json = Files.readString(modelFile, StandardCharsets.UTF_8);
+        String fileName = modelFile.getFileName().toString();
+        String avatarName = fileName.replaceFirst("(?i)\\.bbmodel$", "");
+        return parse(json, folder, null, avatarName, readSidecar(modelFile));
+    }
+
+    /**
+     * Loads a model that ships inside the mod jar. Textures are normally
+     * embedded in the {@code .bbmodel}, so no filesystem folder is needed.
+     * The optional {@code <name>.physics.json} sidecar is read from the same
+     * classpath directory.
+     */
+    public static FiguraAvatar loadResource(String resourcePath) throws Exception {
+        String json = readResourceText(resourcePath);
+        String fileName = resourcePath.substring(resourcePath.lastIndexOf('/') + 1);
+        String base = fileName.replaceFirst("(?i)\\.bbmodel$", "");
+        String sidecarPath = resourcePath.substring(0, resourcePath.length() - fileName.length())
+                + base + ".physics.json";
+        return parse(json, null, resourcePath, base, readResourceTextOrNull(sidecarPath));
+    }
+
+    private static FiguraAvatar parse(String json, Path folder, String resourcePath,
+                                      String avatarName, String sidecarJson) throws Exception {
         JsonObject jsonRoot = JsonParser.parseString(json).getAsJsonObject();
         BlockbenchModel model = GSON.fromJson(jsonRoot, BlockbenchModel.class);
 
@@ -99,7 +123,7 @@ public final class FiguraModelLoader {
             }
         }
 
-        TextureData textures = loadTextures(model, folder);
+        TextureData textures = loadTextureData(model, folder, resourcePath);
         Map<String, FiguraModelPart> elementParts = new HashMap<>();
         if (model.elements != null) {
             for (BlockbenchModel.Element element : model.elements) {
@@ -134,12 +158,10 @@ public final class FiguraModelLoader {
 
         List<FiguraAnimation> animations = parseAnimations(model.animations, groupParts);
 
-        boolean hideVanilla = readHideVanilla(folder);
-        List<PhysBoneConfig> physicsConfig = readPhysicsConfig(modelFile);
+        boolean hideVanilla = folder != null && readHideVanilla(folder);
+        List<PhysBoneConfig> physicsConfig = readPhysicsConfig(sidecarJson);
         PhysBoneManager physics = PhysBoneManager.scan(root, physicsConfig);
 
-        String avatarName = source.getFileName() == null ? folder.getFileName().toString()
-                : source.getFileName().toString().replaceFirst("(?i)\\.bbmodel$", "");
         return new FiguraAvatar(avatarName, folder, root,
                 textures.sets, animations, physics, hideVanilla);
     }
@@ -159,14 +181,46 @@ public final class FiguraModelLoader {
     private static boolean readHideVanilla(Path folder) {
         Path script = folder.resolve("script.lua");
         if (!Files.isRegularFile(script)) {
-            return true;
+            // A plain Blockbench export is an accessory: never hide the player.
+            return false;
         }
         try {
             String text = Files.readString(script, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
             return text.contains("vanilla_model.player:setvisible(false)")
                     || text.contains("vanilla_model.armor:setvisible(false)");
         } catch (IOException e) {
-            return true;
+            return false;
+        }
+    }
+
+    private static String readSidecar(Path modelFile) {
+        String fileName = modelFile.getFileName().toString();
+        String base = fileName.replaceFirst("(?i)\\.bbmodel$", "");
+        Path sidecar = modelFile.resolveSibling(base + ".physics.json");
+        if (!Files.isRegularFile(sidecar)) {
+            return null;
+        }
+        try {
+            return Files.readString(sidecar, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String readResourceText(String resourcePath) throws IOException {
+        try (InputStream in = FiguraModelLoader.class.getClassLoader().getResourceAsStream(resourcePath)) {
+            if (in == null) {
+                throw new IOException("Missing bundled model resource: " + resourcePath);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String readResourceTextOrNull(String resourcePath) {
+        try {
+            return readResourceText(resourcePath);
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -175,16 +229,12 @@ public final class FiguraModelLoader {
      * PhysboneAPI Lua setters (the same values a script would call
      * {@code newPhysBone}/{@code setX} with) without executing Lua.
      */
-    private static List<PhysBoneConfig> readPhysicsConfig(Path modelFile) {
-        String fileName = modelFile.getFileName().toString();
-        String base = fileName.replaceFirst("(?i)\\.bbmodel$", "");
-        Path sidecar = modelFile.resolveSibling(base + ".physics.json");
-        if (!Files.isRegularFile(sidecar)) {
+    private static List<PhysBoneConfig> readPhysicsConfig(String sidecarJson) {
+        if (sidecarJson == null || sidecarJson.isBlank()) {
             return List.of();
         }
         try {
-            JsonObject json = JsonParser.parseString(
-                    Files.readString(sidecar, StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject json = JsonParser.parseString(sidecarJson).getAsJsonObject();
             JsonArray array = json.getAsJsonArray("bones");
             if (array == null) {
                 return List.of();
@@ -204,6 +254,9 @@ public final class FiguraModelLoader {
                 }
                 if (object.has("create") && !object.get("create").isJsonNull()) {
                     config.create = object.get("create").getAsBoolean();
+                }
+                if (object.has("chain") && !object.get("chain").isJsonNull()) {
+                    config.chain = object.get("chain").getAsBoolean();
                 }
                 JsonObject set = object.getAsJsonObject("set");
                 if (set != null) {
@@ -241,7 +294,24 @@ public final class FiguraModelLoader {
         final Map<String, Integer> baseToSetIndex = new HashMap<>();
     }
 
-    private static TextureData loadTextures(BlockbenchModel model, Path folder) throws IOException {
+    private static TextureData loadTextureData(BlockbenchModel model, Path folder,
+                                               String resourcePath) throws IOException {
+        if (resourcePath == null) {
+            return loadTextures(model, folder, null);
+        }
+        synchronized (RESOURCE_TEXTURES) {
+            TextureData cached = RESOURCE_TEXTURES.get(resourcePath);
+            if (cached != null) {
+                return cached;
+            }
+            TextureData loaded = loadTextures(model, folder, resourcePath);
+            RESOURCE_TEXTURES.put(resourcePath, loaded);
+            return loaded;
+        }
+    }
+
+    private static TextureData loadTextures(BlockbenchModel model, Path folder,
+                                            String resourcePath) throws IOException {
         TextureData data = new TextureData();
         float resolutionWidth = model.resolution != null && model.resolution.width > 0 ? model.resolution.width : 64f;
         float resolutionHeight = model.resolution != null && model.resolution.height > 0 ? model.resolution.height : 64f;
@@ -274,12 +344,14 @@ public final class FiguraModelLoader {
                 baseName = rawName.substring(0, rawName.length() - 2);
             }
 
-            byte[] bytes = loadTextureBytes(texture, folder);
+            byte[] bytes = loadTextureBytes(texture, folder, resourcePath);
             NativeImage image = NativeImage.read(bytes);
             int width = image.getWidth();
             int height = image.getHeight();
+            boolean semiTransparent = hasSemiTransparentPixels(image);
             ResourceLocation location = registerTexture(baseName, image);
-            FiguraTexture figuraTexture = new FiguraTexture(baseName, location, width, height);
+            FiguraTexture figuraTexture = new FiguraTexture(baseName, location, width, height,
+                    semiTransparent);
 
             FiguraTextureSet set = null;
             for (FiguraTextureSet candidate : data.sets) {
@@ -314,11 +386,24 @@ public final class FiguraModelLoader {
         return data;
     }
 
-    private static byte[] loadTextureBytes(BlockbenchModel.Texture texture, Path folder) throws IOException {
+    private static byte[] loadTextureBytes(BlockbenchModel.Texture texture, Path folder,
+                                           String resourcePath) throws IOException {
         if (texture.relative_path != null && !texture.relative_path.isBlank()) {
-            Path path = folder.resolve(texture.relative_path.replace('\\', '/')).normalize();
-            if (Files.isRegularFile(path)) {
-                return Files.readAllBytes(path);
+            String relative = texture.relative_path.replace('\\', '/');
+            if (folder != null) {
+                Path path = folder.resolve(relative).normalize();
+                if (Files.isRegularFile(path)) {
+                    return Files.readAllBytes(path);
+                }
+            }
+            if (resourcePath != null) {
+                String baseDir = resourcePath.substring(0, resourcePath.lastIndexOf('/') + 1);
+                try (InputStream in = FiguraModelLoader.class.getClassLoader()
+                        .getResourceAsStream(baseDir + relative)) {
+                    if (in != null) {
+                        return in.readAllBytes();
+                    }
+                }
             }
         }
         if (texture.source != null && !texture.source.isBlank()) {
@@ -333,11 +418,33 @@ public final class FiguraModelLoader {
                 // fall through
             }
         }
-        Path avatarPng = folder.resolve("avatar.png");
-        if (Files.isRegularFile(avatarPng)) {
-            return Files.readAllBytes(avatarPng);
+        if (folder != null) {
+            Path avatarPng = folder.resolve("avatar.png");
+            if (Files.isRegularFile(avatarPng)) {
+                return Files.readAllBytes(avatarPng);
+            }
         }
         throw new IOException("Missing texture data for " + texture.name);
+    }
+
+    /**
+     * Scans a texture for partially transparent pixels. Fully opaque and fully
+     * transparent pixels both work with the cutout pass, which is cheaper and
+     * sorts correctly; only truly semi-transparent art needs blending.
+     */
+    private static boolean hasSemiTransparentPixels(NativeImage image) {
+        try {
+            for (int argb : image.makePixelArray()) {
+                int alpha = (argb >>> 24) & 0xFF;
+                if (alpha != 0 && alpha != 255) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Unknown pixel format: fall back to blending, which is always safe.
+            return true;
+        }
+        return false;
     }
 
     private static ResourceLocation registerTexture(String baseName, NativeImage image) {

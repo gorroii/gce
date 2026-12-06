@@ -16,7 +16,6 @@ import org.gradezk.gce.Client.Screen.GCEMenus;
 import org.gradezk.gce.Client.Screen.InventoryScreen;
 import org.gradezk.gce.Client.UI.editor.tabs.BodyTab;
 import org.gradezk.gce.Client.UI.editor.tabs.HairTab;
-import org.gradezk.gce.Client.UI.editor.tabs.RaceTab;
 import org.gradezk.gce.Client.UI.editor.tabs.TattooTab;
 import org.gradezk.gce.api.editor.EditorTabRegistry;
 import org.gradezk.gce.api.editor.RegisterEditorTabsEvent;
@@ -30,7 +29,6 @@ public class GCEClientSetup {
     @SubscribeEvent
     public static void onClientSetup(FMLClientSetupEvent event) {
         // Built-ins first, then let other mods add or reorder their own steps.
-        EditorTabRegistry.register(new RaceTab());
         EditorTabRegistry.register(new BodyTab());
         EditorTabRegistry.register(new HairTab());
         EditorTabRegistry.register(new TattooTab());

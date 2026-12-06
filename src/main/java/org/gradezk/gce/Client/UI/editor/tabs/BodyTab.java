@@ -16,9 +16,11 @@ import org.gradezk.gce.Client.UI.editor.EditorWidgets;
 import org.gradezk.gce.Utils.ColorUtils;
 import org.gradezk.gce.api.editor.EditorTab;
 import org.gradezk.gce.api.editor.EditorTabContext;
+import org.gradezk.gce.api.editor.SkinTonePalettes;
 import org.gradezk.gce.gcemod;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /** Gender, skin tone and eye colour. */
@@ -33,6 +35,7 @@ public final class BodyTab implements EditorTab {
     private Label hexLabel;
     private final List<UIElement> swatches = new ArrayList<>();
     private final List<Integer> swatchColors = new ArrayList<>();
+    private int[] activePalette = SkinTonePalettes.DEFAULT;
 
     @Override
     public ResourceLocation id() {
@@ -84,6 +87,8 @@ public final class BodyTab implements EditorTab {
             layout.widthPercent(100);
             layout.height(EditorWidgets.s(18.0F));
         });
+        activePalette = SkinTonePalettes.resolve(ctx.data());
+        toneSlider.setPalette(activePalette);
         toneSlider.setColor(ctx.data().getSkinColor());
         toneSlider.setOnChange(color -> {
             ctx.apply(ctx.data().withSkinColor(color));
@@ -95,14 +100,19 @@ public final class BodyTab implements EditorTab {
         skin.addChild(hexLabel);
 
         var grid = EditorWidgets.wrapGrid(4.0F);
-        for (int tone : SkinToneSliderElement.TONES) {
+        for (int i = 0; i < SkinToneSliderElement.TONES.length; i++) {
+            int index = i;
+            int tone = SkinTonePalettes.sample(activePalette, i / (float) (SkinToneSliderElement.TONES.length - 1));
             var swatch = new UIElement().layout(layout -> {
                 layout.width(EditorWidgets.s(24.0F));
                 layout.height(EditorWidgets.s(18.0F));
             });
             swatch.addEventListener(UIEvents.MOUSE_DOWN, event -> {
-                ctx.apply(ctx.data().withSkinColor(tone));
-                toneSlider.setColor(tone);
+                // Read through swatchColors so the click still matches the
+                // palette after a race switch rebuilt the ramp.
+                int color = swatchColors.get(index);
+                ctx.apply(ctx.data().withSkinColor(color));
+                toneSlider.setColor(color);
                 refreshSwatches(ctx.data());
                 event.stopPropagation();
             });
@@ -140,12 +150,37 @@ public final class BodyTab implements EditorTab {
 
     @Override
     public void refresh(IEditor data) {
+        applyPalette(data);
         EditorWidgets.setSelected(maleButton, data.isMale());
         EditorWidgets.setSelected(femaleButton, data.isFemale());
+        if (toneSlider != null) {
+            toneSlider.setColor(data.getSkinColor());
+        }
         if (hexLabel != null) {
             hexLabel.setText(Component.literal(ColorUtils.hex(data.getSkinColor())));
         }
         refreshSwatches(data);
+    }
+
+    /**
+     * Applies the ramp the current sheet resolves to. Called on every refresh
+     * so switching race updates the slider and swatches immediately.
+     */
+    private void applyPalette(IEditor data) {
+        int[] palette = SkinTonePalettes.resolve(data);
+        if (Arrays.equals(palette, activePalette)) {
+            return;
+        }
+        activePalette = palette;
+        if (toneSlider != null) {
+            toneSlider.setPalette(palette);
+            toneSlider.setColor(data.getSkinColor());
+        }
+        int count = swatchColors.size();
+        for (int i = 0; i < count; i++) {
+            float position = count == 1 ? 0.0F : i / (float) (count - 1);
+            swatchColors.set(i, SkinTonePalettes.sample(palette, position));
+        }
     }
 
     private void refreshSwatches(IEditor data) {

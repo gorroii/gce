@@ -73,6 +73,16 @@ public final class CreationManager {
         ServerPlayer spawned = player.server.getPlayerList()
                 .respawn(player, false, Entity.RemovalReason.DISCARDED);
 
+        // PlayerList.respawn() only copies the old connection onto the new
+        // player; it leaves the listener's own {@code player} field pointing at
+        // the discarded one. Vanilla callers reassign it right after respawn
+        // (handleClientCommand), and we must do the same: otherwise movement,
+        // gravity and chunk tracking keep driving the old entity - which was
+        // left with noGravity/invulnerable - so the client appears to hover.
+        if (spawned.connection != null) {
+            spawned.connection.player = spawned;
+        }
+
         spawned.setData(ClothesDataComponents.PLAYER_EDITOR.get(), finalData);
         spawned.setInvisible(false);
         spawned.setNoGravity(false);

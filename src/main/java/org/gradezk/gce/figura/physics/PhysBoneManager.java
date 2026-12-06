@@ -1,6 +1,13 @@
 package org.gradezk.gce.figura.physics;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.gradezk.gce.figura.model.FiguraModelPart;
+import org.gradezk.gce.figura.model.ParentType;
+import org.gradezk.gce.figura.model.PartCustomization;
 import org.gradezk.gce.figura.model.VanillaModelData;
 import org.gradezk.gce.figura.model.Vertex;
 import org.joml.Matrix4f;
@@ -64,7 +71,88 @@ public final class PhysBoneManager {
             }
         }
         manager.scanPart(root);
+        if (manager.hasBodyCollision()) {
+            manager.addPlayerBodyColliders(root);
+        }
         return manager;
+    }
+
+    private boolean hasBodyCollision() {
+        for (PhysBone bone : bones) {
+            if (bone.bodyCollision) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Adds invisible collider boxes matching the vanilla player body. This is
+     * the same collider geometry the hair/rope physics uses, so tails no longer
+     * swing through the legs or torso.
+     */
+    private void addPlayerBodyColliders(FiguraModelPart root) {
+        addBodyCollider(root, "gce_body_collider", ParentType.Body,
+                0f, 24f, 0f, -4f, 12f, -2f, 4f, 24f, 2f);
+        addBodyCollider(root, "gce_head_collider", ParentType.Head,
+                0f, 24f, 0f, -4f, 24f, -4f, 4f, 32f, 4f);
+        addBodyCollider(root, "gce_left_leg_collider", ParentType.LeftLeg,
+                1.9f, 12f, 0f, 0f, 0f, -2f, 4f, 12f, 2f);
+        addBodyCollider(root, "gce_right_leg_collider", ParentType.RightLeg,
+                -1.9f, 12f, 0f, -4f, 0f, -2f, 0f, 12f, 2f);
+        addBodyCollider(root, "gce_left_arm_collider", ParentType.LeftArm,
+                5f, 22f, 0f, 4f, 12f, -2f, 8f, 24f, 2f);
+        addBodyCollider(root, "gce_right_arm_collider", ParentType.RightArm,
+                -5f, 22f, 0f, -8f, 12f, -2f, -4f, 24f, 2f);
+    }
+
+    /**
+     * Rebuilds a generated body collider from the actual vanilla part cubes.
+     * The vanilla model has y pointing down from the neck, so physics y is
+     * {@code 24 - vanillaY}; that mapping also positions legs/arms at their
+     * real pivots and keeps slim/wide skins correct.
+     */
+    private static void updateBodyColliderGeometry(PhysBoneCollider collider,
+                                                   VanillaModelData vanilla) {
+        VanillaModelData.PartData data = vanilla.partMap.get(collider.part.parentType);
+        if (data == null || !data.hasBounds) {
+            return;
+        }
+        float pivotX = data.pos.x;
+        float pivotY = 24f - data.pos.y;
+        float pivotZ = -data.pos.z;
+
+        float fromX = pivotX + data.minX;
+        float toX = pivotX + data.maxX;
+        float fromY = pivotY - data.maxY;
+        float toY = pivotY - data.minY;
+        float fromZ = pivotZ + data.minZ;
+        float toZ = pivotZ + data.maxZ;
+
+        collider.part.customization.setPivot(pivotX, pivotY, pivotZ);
+        collider.part.cubeFrom.set(fromX, fromY, fromZ);
+        collider.part.cubeTo.set(toX, toY, toZ);
+        collider.size.set(toX - fromX, toY - fromY, toZ - fromZ);
+        collider.offset.set(toX - pivotX, toY - pivotY, toZ - pivotZ);
+    }
+
+    private void addBodyCollider(FiguraModelPart root, String name, ParentType parentType,
+                                 float pivotX, float pivotY, float pivotZ,
+                                 float fromX, float fromY, float fromZ,
+                                 float toX, float toY, float toZ) {
+        PartCustomization customization = new PartCustomization();
+        customization.needsMatrixRecalculation = true;
+        customization.setPivot(pivotX, pivotY, pivotZ);
+        customization.visible = false;
+        customization.alpha = 0f;
+
+        FiguraModelPart part = new FiguraModelPart(name, customization);
+        part.parentType = parentType;
+        part.isCube = true;
+        part.cubeFrom.set(fromX, fromY, fromZ);
+        part.cubeTo.set(toX, toY, toZ);
+        root.addChild(part);
+        createCollider(part);
     }
 
     private void scanPart(FiguraModelPart part) {
@@ -80,7 +168,7 @@ public final class PhysBoneManager {
             preset = presetByName(config.preset);
         }
         if (preset != null) {
-            PhysBone bone = createBone(part, preset);
+            PhysBone bone = createBone(part, preset, config != null && config.chain);
             if (config != null) {
                 applyConfig(bone, config);
             }
@@ -92,10 +180,7 @@ public final class PhysBoneManager {
     }
 
     private static PhysBonePreset presetByName(String name) {
-        if (name != null && name.toLowerCase(Locale.ROOT).startsWith("physboob")) {
-            return PhysBonePreset.boob();
-        }
-        return PhysBonePreset.standard();
+        return PhysBonePreset.byNameOrDefault(name);
     }
 
     private static void applyConfig(PhysBone bone, PhysBoneConfig config) {
@@ -118,6 +203,9 @@ public final class PhysBoneManager {
                 case "nodedensity" -> bone.nodeDensity = v[0];
                 case "noderadius" -> bone.nodeRadius = v[0];
                 case "bounce" -> bone.bounce = v[0];
+                case "bodycollision" -> bone.bodyCollision = v[0] != 0f;
+                case "worldcollision" -> bone.worldCollision = v[0] != 0f;
+                case "collisionradius" -> bone.collisionRadius = v[0];
                 case "equilibrium" -> setVec(bone.equilibrium, v);
                 case "force" -> setVec(bone.force, v);
                 case "rotmod" -> setVec(bone.rotMod, v);
@@ -139,6 +227,9 @@ public final class PhysBoneManager {
     }
 
     private static PhysBonePreset presetFor(String name) {
+        // Keep the original PhysboneAPI naming rules so existing rope and
+        // breast models are not reinterpreted. New presets are selected via
+        // the sidecar "preset" field instead.
         if (name.startsWith("PhysBoob") || name.startsWith("physBoob")) {
             return PhysBonePreset.boob();
         }
@@ -148,7 +239,8 @@ public final class PhysBoneManager {
         return null;
     }
 
-    private PhysBone createBone(FiguraModelPart part, PhysBonePreset preset) {
+    private PhysBone createBone(FiguraModelPart part, PhysBonePreset preset,
+                                boolean chainInference) {
         String id = part.name;
         for (PhysBone existing : bones) {
             if (existing.id.equals(id)) {
@@ -173,18 +265,36 @@ public final class PhysBoneManager {
         }
 
         // PhysboneAPI derives the segment length and rest orientation from the
-        // BoneEnd child, exactly as written in the Lua target.
+        // BoneEnd child. When a chain has no explicit BoneEnd (the common case
+        // for exported tails/hair) the next child group is used, and a leaf
+        // bone falls back to its own visible cube extent.
+        Vector3f endOffset = null;
+        float roll = 0f;
         if (boneEnd != null) {
-            Vector3f childPos = new Vector3f(boneEnd.customization.pivot).sub(pivot);
-            if (childPos.lengthSquared() > 1.0e-6f) {
-                Vector3f dir = new Vector3f(childPos).normalize();
-                Vector3f rotModVec = rotateAroundAxis(dir, new Vector3f(-1, 0, 0), 90f);
-                float pitch = (float) Math.toDegrees(Math.asin(clamp(-rotModVec.y, -1f, 1f)));
-                float yaw = (float) Math.toDegrees(Math.atan2(rotModVec.x, rotModVec.z));
-                bone.rotMod.set(-pitch, 0, -yaw);
-                bone.rollMod = boneEnd.customization.rotation.y;
-                bone.length = childPos.length();
-                bone.nodeEnd = bone.length;
+            endOffset = new Vector3f(boneEnd.customization.pivot).sub(pivot);
+            roll = boneEnd.customization.rotation.y;
+        } else if (chainInference) {
+            // Opt-in only. Existing rope/breast models without a BoneEnd must
+            // keep their original length/rotMod, or their physics changes.
+            ChainEnd chainEnd = findChainEnd(part, pivot);
+            if (chainEnd != null) {
+                endOffset = chainEnd.offset();
+                roll = chainEnd.roll();
+            }
+        }
+        if (endOffset != null && endOffset.lengthSquared() > 1.0e-6f) {
+            Vector3f dir = new Vector3f(endOffset).normalize();
+            Vector3f rotModVec = rotateAroundAxis(dir, new Vector3f(-1, 0, 0), 90f);
+            float pitch = (float) Math.toDegrees(Math.asin(clamp(-rotModVec.y, -1f, 1f)));
+            float yaw = (float) Math.toDegrees(Math.atan2(rotModVec.x, rotModVec.z));
+            bone.rotMod.set(-pitch, 0, -yaw);
+            bone.rollMod = roll;
+            bone.length = endOffset.length();
+            bone.nodeEnd = bone.length;
+            if (chainInference && spring == null && bone.springForce != 0f) {
+                // Only inferred chains pull toward their own rest direction.
+                // Boob/rope presets must keep their authored equilibrium.
+                bone.equilibrium.set(dir);
             }
         }
 
@@ -202,6 +312,43 @@ public final class PhysBoneManager {
         bones.add(bone);
         boneByPart.put(part, bone);
         return bone;
+    }
+
+    /**
+     * Rest direction of a bone when no explicit {@code BoneEnd} child exists.
+     * The next group in the chain wins; leaf bones use the centre of their
+     * farthest cube so the last segment still has a length.
+     */
+    private static ChainEnd findChainEnd(FiguraModelPart part, Vector3f pivot) {
+        for (FiguraModelPart child : part.children) {
+            String name = child.name == null ? "" : child.name.toLowerCase(Locale.ROOT);
+            if (child.isCube || name.startsWith("springforce") || name.startsWith("boneend")
+                    || name.startsWith("pb_debug")) {
+                continue;
+            }
+            Vector3f offset = new Vector3f(child.customization.pivot).sub(pivot);
+            if (offset.lengthSquared() > 1.0e-6f) {
+                return new ChainEnd(offset, 0f);
+            }
+        }
+
+        Vector3f best = null;
+        float bestLength = 0f;
+        for (FiguraModelPart child : part.children) {
+            if (!child.isCube) {
+                continue;
+            }
+            Vector3f centre = new Vector3f(child.cubeFrom).add(child.cubeTo).mul(0.5f).sub(pivot);
+            float length = centre.length();
+            if (length > bestLength) {
+                bestLength = length;
+                best = centre;
+            }
+        }
+        return best == null ? null : new ChainEnd(best, 0f);
+    }
+
+    private record ChainEnd(Vector3f offset, float roll) {
     }
 
     private void createCollider(FiguraModelPart part) {
@@ -266,6 +413,9 @@ public final class PhysBoneManager {
         // refreshed, so colliders use the previous frame's part-to-world data.
         for (int i = 0; i < colliders.size(); i++) {
             PhysBoneCollider collider = colliders.get(i);
+            if (collider.id.startsWith("gce_") && vanilla != null) {
+                updateBodyColliderGeometry(collider, vanilla);
+            }
             updateColliderBox(collider, collider.part.worldMatrix);
         }
 
@@ -370,6 +520,7 @@ public final class PhysBoneManager {
     private void simulate(PhysBone bone, float lastestDelta, float lasterDelta) {
         Matrix4f worldMat = bone.worldMatrix;
         Vector3f base = bone.worldBase;
+        bone.collided = false;
         if (!bone.initialized) {
             bone.pos.set(base);
             bone.velocity.set(0, 0, 0);
@@ -397,12 +548,7 @@ public final class PhysBoneManager {
 
         // Spring force
         if (bone.springForce != 0f) {
-            Matrix4f equilibRotation = new Matrix4f()
-                    .rotateY((float) Math.toRadians(-90))
-                    .mul(vecToRotMat(new Vector3f(-bone.equilibrium.x,
-                            -bone.equilibrium.y, -bone.equilibrium.z)));
-            Matrix4f relativeDirMat = new Matrix4f(worldMat).mul(equilibRotation);
-            Vector3f relativeDir = relativeDirMat.transformDirection(new Vector3f(0, 0, -1)).normalize();
+            Vector3f relativeDir = equilibriumWorldDir(bone, worldMat);
             velocity.add(relativeDir.mul(bone.springForce * lasterDelta / (mass * mass)));
         }
 
@@ -423,7 +569,6 @@ public final class PhysBoneManager {
         } else {
             direction.normalize();
         }
-
         boolean collided = false;
         float collisionDistance = 0f;
         Vector3f planeNormal = null;
@@ -477,6 +622,7 @@ public final class PhysBoneManager {
                             planeNormal = nZ;
                             collisionDistance = distanceZ - radius;
                             collided = true;
+                            bone.collided = true;
                             nodeDir = new Vector3f(nodePos).sub(base).normalize();
                             colNodePos = nodeLength;
                         }
@@ -502,6 +648,18 @@ public final class PhysBoneManager {
             bone.pos.set(nextPos);
         }
 
+        // World collision: push the tip out of a block along the block normal
+        // and keep the bone length, so the tail slides around walls instead of
+        // shortening or snapping to the pivot.
+        if (bone.worldCollision) {
+            Vector3f corrected = resolveWorldCollision(base, bone.pos, bone.collisionRadius);
+            if (corrected.distanceSquared(bone.pos) > 1.0e-8f) {
+                bone.velocity.mul(0.35f);
+                bone.pos.set(corrected);
+                bone.collided = true;
+            }
+        }
+
         // Convert the world-space pendulum direction back into the bone's local
         // space and derive the pitch/yaw used by the render matrix.
         Vector3f relative = new Vector3f(bone.pos).sub(base);
@@ -520,6 +678,100 @@ public final class PhysBoneManager {
         float yaw = (float) Math.toDegrees(Math.atan2(relative.x, relative.z));
 
         applyChildren(bone, pitch, yaw);
+    }
+
+    /**
+     * If the tip is inside a block, pushes it out along the nearest block face
+     * and keeps the bone length. This avoids the "tip teleports inward" look
+     * of a shortening collision response.
+     */
+    private static Vector3f resolveWorldCollision(Vector3f base, Vector3f end, float radius) {
+        Level level = Minecraft.getInstance().level;
+        if (level == null || radius <= 0f) {
+            return end;
+        }
+        Vector3f delta = new Vector3f(end).sub(base);
+        float distance = delta.length();
+        if (distance < 1.0e-5f) {
+            return end;
+        }
+        Vector3f direction = new Vector3f(delta).div(distance);
+        int steps = Math.max(6, (int) Math.ceil(distance / 0.03f));
+        for (int i = 1; i <= steps; i++) {
+            Vector3f point = new Vector3f(base)
+                    .add(new Vector3f(direction).mul(distance * i / steps));
+            Vector3f push = worldPush(level, point, radius);
+            if (push == null) {
+                continue;
+            }
+            Vector3f corrected = new Vector3f(point).add(push);
+            Vector3f correctedDir = corrected.sub(base);
+            if (correctedDir.lengthSquared() < 1.0e-8f) {
+                return end;
+            }
+            correctedDir.normalize().mul(distance);
+            return new Vector3f(base).add(correctedDir);
+        }
+        return end;
+    }
+
+    private static Vector3f worldPush(Level level, Vector3f point, float radius) {
+        AABB probe = new AABB(
+                point.x - radius, point.y - radius, point.z - radius,
+                point.x + radius, point.y + radius, point.z + radius);
+        BlockPos min = BlockPos.containing(probe.minX, probe.minY, probe.minZ);
+        BlockPos max = BlockPos.containing(probe.maxX, probe.maxY, probe.maxZ);
+        Vector3f best = null;
+        float bestLength = Float.POSITIVE_INFINITY;
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+            if (shape.isEmpty()) {
+                continue;
+            }
+            AABB box = shape.bounds().move(pos).inflate(radius);
+            if (!box.contains(point.x, point.y, point.z)) {
+                continue;
+            }
+            double left = point.x - box.minX;
+            double right = box.maxX - point.x;
+            double down = point.y - box.minY;
+            double up = box.maxY - point.y;
+            double back = point.z - box.minZ;
+            double front = box.maxZ - point.z;
+            double minDistance = Math.min(Math.min(Math.min(left, right),
+                    Math.min(down, up)), Math.min(back, front));
+
+            Vector3f push = new Vector3f();
+            if (minDistance == left) {
+                push.x = (float) -(left + 1.0e-4);
+            } else if (minDistance == right) {
+                push.x = (float) (right + 1.0e-4);
+            } else if (minDistance == down) {
+                push.y = (float) -(down + 1.0e-4);
+            } else if (minDistance == up) {
+                push.y = (float) (up + 1.0e-4);
+            } else if (minDistance == back) {
+                push.z = (float) -(back + 1.0e-4);
+            } else {
+                push.z = (float) (front + 1.0e-4);
+            }
+            float length = push.length();
+            if (length < bestLength) {
+                bestLength = length;
+                best = push;
+            }
+        }
+        return best;
+    }
+
+    /** The equilibrium direction in world space, as used by the spring term. */
+    private static Vector3f equilibriumWorldDir(PhysBone bone, Matrix4f worldMat) {
+        Matrix4f equilibRotation = new Matrix4f()
+                .rotateY((float) Math.toRadians(-90))
+                .mul(vecToRotMat(new Vector3f(-bone.equilibrium.x,
+                        -bone.equilibrium.y, -bone.equilibrium.z)));
+        Matrix4f relativeDirMat = new Matrix4f(worldMat).mul(equilibRotation);
+        return relativeDirMat.transformDirection(new Vector3f(0, 0, -1)).normalize();
     }
 
     private static boolean isVisible(FiguraModelPart part) {

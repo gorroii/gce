@@ -39,6 +39,7 @@ public final class FiguraPlayerModel {
 
     private FiguraAvatar base;
     private final List<FiguraAvatar> manualOverlays = new ArrayList<>();
+    private List<FiguraAvatar> defaultLayers;
     private final Map<Integer, List<FiguraAvatar>> hairCache = new ConcurrentHashMap<>();
     private final Map<Integer, Long> hairCacheTime = new ConcurrentHashMap<>();
 
@@ -55,7 +56,24 @@ public final class FiguraPlayerModel {
     }
 
     public boolean isEmpty() {
-        return base == null && manualOverlays.isEmpty() && hairCache.isEmpty();
+        return base == null && getDefaultLayers().isEmpty()
+                && manualOverlays.isEmpty() && hairCache.isEmpty();
+    }
+
+    /** Bundled default layers (e.g. the tail) for this player. */
+    public List<FiguraAvatar> getDefaultLayers() {
+        if (!FiguraBuiltinModels.isEnabled()) {
+            return Collections.emptyList();
+        }
+        if (defaultLayers == null) {
+            defaultLayers = FiguraBuiltinModels.loadLayers();
+        }
+        return defaultLayers;
+    }
+
+    /** Drops cached default layers so a settings change takes effect next frame. */
+    public void invalidateDefaults() {
+        defaultLayers = null;
     }
 
     public boolean hideVanilla() {
@@ -83,6 +101,19 @@ public final class FiguraPlayerModel {
         hairCacheTime.clear();
     }
 
+    /** Every loaded layer for this player, in render order (used by F3 debug). */
+    public List<FiguraAvatar> getRenderLayers(AbstractClientPlayer player) {
+        IEditor editor = player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
+        List<FiguraAvatar> layers = new ArrayList<>();
+        if (base != null) {
+            layers.add(base);
+        }
+        layers.addAll(getDefaultLayers());
+        layers.addAll(manualOverlays);
+        layers.addAll(getHairLayers(editor.getHair()));
+        return layers;
+    }
+
     /** Human readable state for /gcefigura debug. */
     public String debugInfo(AbstractClientPlayer player) {
         IEditor editor = player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
@@ -92,6 +123,7 @@ public final class FiguraPlayerModel {
                 .append(" color=").append(ColorUtils.hex(editor.getHairColor()))
                 .append(" base=").append(base == null ? "<none>"
                         : base.getName() + " @ " + base.getFolder())
+                .append(" defaults=").append(getDefaultLayers().size())
                 .append(" overlays=").append(manualOverlays.size())
                 .append(" hairModels=").append(hair.size());
         for (FiguraAvatar layer : hair) {
@@ -119,6 +151,9 @@ public final class FiguraPlayerModel {
         if (base != null) {
             base.update(timeTicks, vanilla, modelToWorld);
         }
+        for (FiguraAvatar layer : getDefaultLayers()) {
+            layer.update(timeTicks, vanilla, modelToWorld);
+        }
         for (FiguraAvatar overlay : manualOverlays) {
             overlay.update(timeTicks, vanilla, modelToWorld);
         }
@@ -136,6 +171,9 @@ public final class FiguraPlayerModel {
 
         if (includeBase && base != null) {
             base.render(pose, buffers, light, overlay, alpha, vanilla, hairTint, "hair");
+        }
+        for (FiguraAvatar layer : getDefaultLayers()) {
+            layer.render(pose, buffers, light, overlay, alpha, vanilla, hairTint, "hair");
         }
         for (FiguraAvatar layer : manualOverlays) {
             layer.render(pose, buffers, light, overlay, alpha, vanilla, hairTint, "hair");

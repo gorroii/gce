@@ -16,15 +16,30 @@ renderer, animation player and physics simulation are pure Java and live under
 | Physics | `figura.physics.*` | Port of PhysboneAPI 2.3: `PhysBone*` groups, `BoneEnd*`, `springForce*`, `collider*`, gravity, air resistance, spring force, pendulum + bounce |
 
 The vanilla player model is hidden automatically when the avatar's `script.lua`
-contains `vanilla_model.PLAYER:setVisible(false)` (or the armor equivalent).
+contains `vanilla_model.PLAYER:setVisible(false)` (or the armor equivalent). A
+model with no `script.lua` (a plain Blockbench export) is treated as an
+accessory and never hides the player.
+
+## Bundled default models
+
+Models in `src/main/resources/assets/gce/figura/default/` are loaded from the
+mod jar and render on every player **by default**. The bundled `tail.bbmodel`
+is the first one. They are accessories: they never hide the vanilla player.
+
+* Add another one by dropping a `.bbmodel` there and adding its classpath path
+  to `FiguraBuiltinModels.MODELS`.
+* Toggle them with `/gcefigura defaults on` / `off`. The setting is stored in
+  `config/gce/figura/default_models.properties`.
+* See `FIGURA_AI_GUIDE.md` for the full workflow and invariants.
 
 ## Layering models
 
 Layers are drawn back-to-front:
 
 1. **Base** model (`/gcefigura load`, or auto-discovered from the player folder).
-2. **Manual overlays** (`/gcefigura add`), in the order they were added.
-3. **Editor hair model**, selected by the GCE editor's hair id.
+2. **Bundled defaults** (the tail, and any model added to `FiguraBuiltinModels`).
+3. **Manual overlays** (`/gcefigura add`), in the order they were added.
+4. **Editor hair model**, selected by the GCE editor's hair id.
 
 Every `.bbmodel` inside an overlay folder is loaded, so several models can be
 stacked at once.
@@ -81,6 +96,8 @@ auto-generation) in Java.
 /gcefigura hairclear <id>                  # remove explicit hair model paths
 /gcefigura hair                            # show current hair id / colour / folder
 /gcefigura debug                           # show base/hair layers currently loaded
+/gcefigura defaults                        # show bundled default layers
+/gcefigura defaults on|off                  # toggle bundled default layers
 /gcefigura clear                           # clear base + overlays
 /gcefigura reload                          # re-read all model folders
 /gcefigura list
@@ -120,6 +137,73 @@ handler:
   the pendulum solver, so hair/cloth chains behave like they do in Figura.
 
 If a model has no `PhysBone*` groups this whole system is a no-op.
+
+### Physics presets
+
+Named presets live in `PhysBonePreset` and are selected by name:
+
+```
+standard, boob, tail, hair, skirt, cape
+```
+
+Presets are selected by the sidecar `preset` field. The legacy group names
+`PhysBone*` / `PhysBoob*` are intentionally unchanged so existing rope and
+breast models keep their previous behaviour. To add a new preset, add a factory
+method to `PhysBonePreset` and `register("name", ...)` it.
+
+### Physics sidecar
+
+A `.bbmodel` can carry `<name>.physics.json` next to it (or in the same
+classpath folder for bundled models). It mirrors the PhysboneAPI setters
+without executing Lua, and can create bones for groups that are not named
+`PhysBone*`:
+
+```json
+{
+  "bones": [
+    {
+      "part": "Tail",
+      "preset": "tail",
+      "create": true,
+      "chain": true,
+      "set": {
+        "airResistance": 2.6,
+        "simSpeed": 0.72,
+        "bodyCollision": 1
+      }
+    }
+  ]
+}
+```
+
+`chain: true` enables chain inference: when a bone has no `BoneEnd` child, the
+next group in the chain supplies length and rest direction, a leaf bone uses
+its farthest cube, and a `springForce` preset pulls toward that inferred rest
+direction. Without it the legacy behaviour is unchanged.
+
+`bodyCollision` adds invisible collider boxes for the vanilla player torso,
+head, arms and legs. Their geometry is rebuilt every frame from the real
+vanilla `ModelPart` cubes, so they follow the actual limbs (including slim/wide
+skins). `worldCollision` makes the tip collide with world block shapes; it
+pushes out along the block face while preserving bone length, so the tail bends
+around walls instead of snapping inward.
+
+The bundled tail uses chain inference, body collision, world collision, and
+increased `airResistance` plus extra last-segment damping so it still sways but
+reacts much less to running and jumps.
+
+## F3 physics debug
+
+With the vanilla F3 screen open, the local player's physics is drawn in world
+space: green bone lines, red bones that collided this frame, white tip crosses,
+cyan generated player-body colliders and magenta model `collider*` boxes.
+
+## Rendering notes
+
+Textures are classified while loading. Fully opaque textures render with the
+cheaper cutout pass; only textures with semi-transparent pixels use blending.
+This avoids layer-sorting artefacts when several models are stacked. Part-level
+overrides still win via `PartCustomization.primaryRenderType`.
 
 ## Limitations
 

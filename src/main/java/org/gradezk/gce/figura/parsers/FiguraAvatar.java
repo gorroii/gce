@@ -124,7 +124,9 @@ public final class FiguraAvatar {
         pose.mulPose(new org.joml.Quaternionf().rotateZ((float) Math.PI));
         pose.scale(1f / 16f, 1f / 16f, 1f / 16f);
 
-        RenderContext ctx = new RenderContext(RenderTypes.TRANSLUCENT, light, overlay, alpha,
+        // A null type means "choose per texture": opaque textures use cutout,
+        // only semi-transparent ones use blending.
+        RenderContext ctx = new RenderContext(null, light, overlay, alpha,
                 tintColor, tintFilter);
         renderPart(root, pose, buffers, ctx, vanilla);
 
@@ -166,7 +168,10 @@ public final class FiguraAvatar {
                 continue;
             }
             FiguraTexture texture = set.getPrimary();
-            RenderType renderType = type.get(texture.getLocation());
+            RenderTypes setType = type != null ? type
+                    : (ctx.alpha < 0.999f || set.isSemiTransparent()
+                    ? RenderTypes.TRANSLUCENT : RenderTypes.CUTOUT);
+            RenderType renderType = setType.get(texture.getLocation());
             if (renderType == null) {
                 continue;
             }

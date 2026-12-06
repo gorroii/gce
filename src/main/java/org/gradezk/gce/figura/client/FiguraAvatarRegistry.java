@@ -108,6 +108,13 @@ public final class FiguraAvatarRegistry {
         HAIR_PRESENCE.clear();
     }
 
+    /** Re-reads the bundled default layers for every cached player. */
+    public static void invalidateDefaults() {
+        for (FiguraPlayerModel model : CACHE.values()) {
+            model.invalidateDefaults();
+        }
+    }
+
     // ------------------------------------------------------------------
     //  remembered base model assignments
     // ------------------------------------------------------------------

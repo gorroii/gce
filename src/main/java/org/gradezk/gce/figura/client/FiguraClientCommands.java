@@ -140,6 +140,30 @@ public final class FiguraClientCommands {
                                             "Cleared hair models for id " + id), false);
                                     return 1;
                                 })))
+                .then(Commands.literal("defaults")
+                        .executes(ctx -> {
+                            String state = FiguraBuiltinModels.isEnabled() ? "on" : "off";
+                            ctx.getSource().sendSuccess(() -> Component.literal(
+                                    "Bundled default models: " + state
+                                            + " (" + FiguraBuiltinModels.modelCount() + " model(s))"), false);
+                            return 1;
+                        })
+                        .then(Commands.literal("on")
+                                .executes(ctx -> {
+                                    FiguraBuiltinModels.setEnabled(true);
+                                    FiguraAvatarRegistry.invalidateDefaults();
+                                    ctx.getSource().sendSuccess(() -> Component.literal(
+                                            "Enabled bundled default models"), false);
+                                    return 1;
+                                }))
+                        .then(Commands.literal("off")
+                                .executes(ctx -> {
+                                    FiguraBuiltinModels.setEnabled(false);
+                                    FiguraAvatarRegistry.invalidateDefaults();
+                                    ctx.getSource().sendSuccess(() -> Component.literal(
+                                            "Disabled bundled default models"), false);
+                                    return 1;
+                                })))
                 .then(Commands.literal("debug")
                         .executes(ctx -> {
                             AbstractClientPlayer player = Minecraft.getInstance().player;

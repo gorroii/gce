@@ -29,12 +29,20 @@ public final class PhysBone {
     public float nodeDensity = 1f;
     public float nodeRadius = 0f;
     public float bounce = 0.75f;
+    /** Enables collision with the procedurally generated player-body boxes. */
+    public boolean bodyCollision = false;
+    /** Enables collision with world block shapes. */
+    public boolean worldCollision = false;
+    /** Probe radius for world collision, in blocks. */
+    public float collisionRadius = 0.1f;
 
     public final Set<String> colliderBlacklist = new HashSet<>();
 
     public final Vector3f pos = new Vector3f();
     public final Vector3f velocity = new Vector3f();
     public boolean initialized = false;
+    /** Set when the last simulation step hit a collider; used by debug rendering. */
+    public boolean collided = false;
 
     /**
      * World-space matrix of the bone part, captured in the pre-simulation pass.
@@ -67,5 +75,8 @@ public final class PhysBone {
         this.nodeDensity = preset.nodeDensity;
         this.nodeRadius = preset.nodeRadius;
         this.bounce = preset.bounce;
+        this.bodyCollision = preset.bodyCollision;
+        this.worldCollision = preset.worldCollision;
+        this.collisionRadius = preset.collisionRadius;
     }
 }

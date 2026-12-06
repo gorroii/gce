@@ -1,5 +1,6 @@
 package org.gradezk.gce.figura.model;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelPart;
@@ -46,6 +47,10 @@ public final class VanillaModelData {
         public final Vector3f scale = new Vector3f(1, 1, 1);
         public boolean visible = false;
 
+        /** Union of the vanilla cubes in this part's local space. */
+        public boolean hasBounds = false;
+        public float minX, minY, minZ, maxX, maxY, maxZ;
+
         private void updateFromPart(ModelPart part) {
             this.pos.set(part.x, part.y, -part.z);
             this.rot.set(
@@ -54,6 +59,28 @@ public final class VanillaModelData {
                     (float) Math.toDegrees(part.zRot));
             this.scale.set(part.xScale, part.yScale, part.zScale);
             this.visible = part.visible;
+
+            final float[] bounds = {
+                    Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+                    Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
+            };
+            part.visit(new PoseStack(), (pose, name, index, cube) -> {
+                bounds[0] = Math.min(bounds[0], cube.minX);
+                bounds[1] = Math.min(bounds[1], cube.minY);
+                bounds[2] = Math.min(bounds[2], cube.minZ);
+                bounds[3] = Math.max(bounds[3], cube.maxX);
+                bounds[4] = Math.max(bounds[4], cube.maxY);
+                bounds[5] = Math.max(bounds[5], cube.maxZ);
+            });
+            if (bounds[0] != Float.POSITIVE_INFINITY) {
+                this.hasBounds = true;
+                this.minX = bounds[0];
+                this.minY = bounds[1];
+                this.minZ = bounds[2];
+                this.maxX = bounds[3];
+                this.maxY = bounds[4];
+                this.maxZ = bounds[5];
+            }
         }
     }
 }

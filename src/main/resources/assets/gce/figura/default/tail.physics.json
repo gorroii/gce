@@ -1,0 +1,14 @@
+{
+  "bones": [
+    { "part": "Tail",  "preset": "tail", "create": true, "chain": true },
+    { "part": "Tail2", "preset": "tail", "create": true, "chain": true },
+    { "part": "Tail3", "preset": "tail", "create": true, "chain": true },
+    {
+      "part": "Tail4",
+      "preset": "tail",
+      "create": true,
+      "chain": true,
+      "set": { "airResistance": 3.0, "simSpeed": 0.65 }
+    }
+  ]
+}
