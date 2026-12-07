@@ -81,7 +81,8 @@ public final class FiguraModelLoader {
         String json = Files.readString(modelFile, StandardCharsets.UTF_8);
         String fileName = modelFile.getFileName().toString();
         String avatarName = fileName.replaceFirst("(?i)\\.bbmodel$", "");
-        return parse(json, folder, null, avatarName, readSidecar(modelFile));
+        return parse(json, folder, null, avatarName, readSidecar(modelFile),
+                FiguraModelLoader.class.getClassLoader(), 0);
     }
 
     /**
@@ -91,16 +92,48 @@ public final class FiguraModelLoader {
      * classpath directory.
      */
     public static FiguraAvatar loadResource(String resourcePath) throws Exception {
-        String json = readResourceText(resourcePath);
+        return loadResource(resourcePath, FiguraModelLoader.class.getClassLoader(), 0);
+    }
+
+    /**
+     * Loads a bundled model through another mod's class loader. A non-zero
+     * {@code tintColor} recolours every model texture with the same luminance
+     * mapping the skin pipeline uses, so horns/body pieces match the skin tone.
+     */
+    public static FiguraAvatar loadResource(String resourcePath, Class<?> owner, int tintColor) throws Exception {
+        ClassLoader loader = owner == null ? FiguraModelLoader.class.getClassLoader() : owner.getClassLoader();
+        return loadResource(resourcePath, loader, tintColor);
+    }
+
+    public static FiguraAvatar loadResource(String resourcePath, ClassLoader loader, int tintColor) throws Exception {
+        String json = readResourceText(resourcePath, loader);
         String fileName = resourcePath.substring(resourcePath.lastIndexOf('/') + 1);
         String base = fileName.replaceFirst("(?i)\\.bbmodel$", "");
         String sidecarPath = resourcePath.substring(0, resourcePath.length() - fileName.length())
                 + base + ".physics.json";
-        return parse(json, null, resourcePath, base, readResourceTextOrNull(sidecarPath));
+        return parse(json, null, resourcePath, base, readResourceTextOrNull(sidecarPath, loader),
+                loader, tintColor);
+    }
+
+    /** True when a model (or sidecar) exists on the mod classpath. */
+    public static boolean hasResource(String resourcePath) {
+        return hasResource(resourcePath, FiguraModelLoader.class.getClassLoader());
+    }
+
+    public static boolean hasResource(String resourcePath, ClassLoader loader) {
+        if (resourcePath == null || resourcePath.isBlank() || loader == null) {
+            return false;
+        }
+        try (InputStream in = loader.getResourceAsStream(resourcePath)) {
+            return in != null;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static FiguraAvatar parse(String json, Path folder, String resourcePath,
-                                      String avatarName, String sidecarJson) throws Exception {
+                                      String avatarName, String sidecarJson,
+                                      ClassLoader resourceLoader, int tintColor) throws Exception {
         JsonObject jsonRoot = JsonParser.parseString(json).getAsJsonObject();
         BlockbenchModel model = GSON.fromJson(jsonRoot, BlockbenchModel.class);
 
@@ -123,7 +156,7 @@ public final class FiguraModelLoader {
             }
         }
 
-        TextureData textures = loadTextureData(model, folder, resourcePath);
+        TextureData textures = loadTextureData(model, folder, resourcePath, resourceLoader, tintColor);
         Map<String, FiguraModelPart> elementParts = new HashMap<>();
         if (model.elements != null) {
             for (BlockbenchModel.Element element : model.elements) {
@@ -207,8 +240,8 @@ public final class FiguraModelLoader {
         }
     }
 
-    private static String readResourceText(String resourcePath) throws IOException {
-        try (InputStream in = FiguraModelLoader.class.getClassLoader().getResourceAsStream(resourcePath)) {
+    private static String readResourceText(String resourcePath, ClassLoader loader) throws IOException {
+        try (InputStream in = loader.getResourceAsStream(resourcePath)) {
             if (in == null) {
                 throw new IOException("Missing bundled model resource: " + resourcePath);
             }
@@ -216,9 +249,9 @@ public final class FiguraModelLoader {
         }
     }
 
-    private static String readResourceTextOrNull(String resourcePath) {
+    private static String readResourceTextOrNull(String resourcePath, ClassLoader loader) {
         try {
-            return readResourceText(resourcePath);
+            return readResourceText(resourcePath, loader);
         } catch (IOException e) {
             return null;
         }
@@ -295,23 +328,26 @@ public final class FiguraModelLoader {
     }
 
     private static TextureData loadTextureData(BlockbenchModel model, Path folder,
-                                               String resourcePath) throws IOException {
+                                               String resourcePath, ClassLoader loader,
+                                               int tintColor) throws IOException {
         if (resourcePath == null) {
-            return loadTextures(model, folder, null);
+            return loadTextures(model, folder, null, loader, tintColor);
         }
+        String key = resourcePath + '|' + tintColor + '|' + System.identityHashCode(loader);
         synchronized (RESOURCE_TEXTURES) {
-            TextureData cached = RESOURCE_TEXTURES.get(resourcePath);
+            TextureData cached = RESOURCE_TEXTURES.get(key);
             if (cached != null) {
                 return cached;
             }
-            TextureData loaded = loadTextures(model, folder, resourcePath);
-            RESOURCE_TEXTURES.put(resourcePath, loaded);
+            TextureData loaded = loadTextures(model, folder, resourcePath, loader, tintColor);
+            RESOURCE_TEXTURES.put(key, loaded);
             return loaded;
         }
     }
 
     private static TextureData loadTextures(BlockbenchModel model, Path folder,
-                                            String resourcePath) throws IOException {
+                                            String resourcePath, ClassLoader loader,
+                                            int tintColor) throws IOException {
         TextureData data = new TextureData();
         float resolutionWidth = model.resolution != null && model.resolution.width > 0 ? model.resolution.width : 64f;
         float resolutionHeight = model.resolution != null && model.resolution.height > 0 ? model.resolution.height : 64f;
@@ -344,8 +380,11 @@ public final class FiguraModelLoader {
                 baseName = rawName.substring(0, rawName.length() - 2);
             }
 
-            byte[] bytes = loadTextureBytes(texture, folder, resourcePath);
+            byte[] bytes = loadTextureBytes(texture, folder, resourcePath, loader);
             NativeImage image = NativeImage.read(bytes);
+            if (tintColor != 0) {
+                applySkinToneTint(image, tintColor);
+            }
             int width = image.getWidth();
             int height = image.getHeight();
             boolean semiTransparent = hasSemiTransparentPixels(image);
@@ -387,7 +426,7 @@ public final class FiguraModelLoader {
     }
 
     private static byte[] loadTextureBytes(BlockbenchModel.Texture texture, Path folder,
-                                           String resourcePath) throws IOException {
+                                           String resourcePath, ClassLoader loader) throws IOException {
         if (texture.relative_path != null && !texture.relative_path.isBlank()) {
             String relative = texture.relative_path.replace('\\', '/');
             if (folder != null) {
@@ -396,10 +435,9 @@ public final class FiguraModelLoader {
                     return Files.readAllBytes(path);
                 }
             }
-            if (resourcePath != null) {
+            if (resourcePath != null && loader != null) {
                 String baseDir = resourcePath.substring(0, resourcePath.lastIndexOf('/') + 1);
-                try (InputStream in = FiguraModelLoader.class.getClassLoader()
-                        .getResourceAsStream(baseDir + relative)) {
+                try (InputStream in = loader.getResourceAsStream(baseDir + relative)) {
                     if (in != null) {
                         return in.readAllBytes();
                     }
@@ -425,6 +463,34 @@ public final class FiguraModelLoader {
             }
         }
         throw new IOException("Missing texture data for " + texture.name);
+    }
+
+    /**
+     * Recolours a model texture like the skin pipeline: keep each pixel's
+     * luminance as shading and multiply it by the skin colour. This lets a
+     * single neutral horn/body mesh match every skin tone.
+     */
+    private static void applySkinToneTint(NativeImage image, int color) {
+        float tintR = ((color >> 16) & 0xFF) / 255f;
+        float tintG = ((color >> 8) & 0xFF) / 255f;
+        float tintB = (color & 0xFF) / 255f;
+        for (int x = 0; x < image.getWidth(); x++) {
+            for (int y = 0; y < image.getHeight(); y++) {
+                int pixel = image.getPixelRGBA(x, y);
+                int a = (pixel >>> 24) & 0xFF;
+                if (a == 0) {
+                    continue;
+                }
+                int b = (pixel >> 16) & 0xFF;
+                int g = (pixel >> 8) & 0xFF;
+                int r = pixel & 0xFF;
+                float luminance = (0.299f * r + 0.587f * g + 0.114f * b) / 255f;
+                int outR = Math.min(255, Math.round(tintR * luminance * 255f));
+                int outG = Math.min(255, Math.round(tintG * luminance * 255f));
+                int outB = Math.min(255, Math.round(tintB * luminance * 255f));
+                image.setPixelRGBA(x, y, (a << 24) | (outB << 16) | (outG << 8) | outR);
+            }
+        }
     }
 
     /**

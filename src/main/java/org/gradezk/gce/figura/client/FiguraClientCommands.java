@@ -1,8 +1,11 @@
 package org.gradezk.gce.figura.client;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.commands.CommandSourceStack;
@@ -178,6 +181,7 @@ public final class FiguraClientCommands {
                                             "Disabled bundled default models"), false);
                                     return 1;
                                 })))
+                .then(boobCommand())
                 .then(Commands.literal("debug")
                         .executes(ctx -> {
                             AbstractClientPlayer player = Minecraft.getInstance().player;
@@ -209,6 +213,109 @@ public final class FiguraClientCommands {
                         })));
     }
 
+    // ------------------------------------------------------------------
+    //  /gcefigura boobs
+    // ------------------------------------------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> boobCommand() {
+        return Commands.literal("boobs")
+                .executes(FiguraClientCommands::boobInfo)
+                .then(Commands.literal("size")
+                        .then(Commands.argument("level", DoubleArgumentType.doubleArg(0.0, 1.0))
+                                .executes(ctx -> {
+                                    AbstractClientPlayer player = localPlayer(ctx);
+                                    if (player == null) {
+                                        return 0;
+                                    }
+                                    BoobSizing.setSize(player.getUUID(),
+                                            (float) DoubleArgumentType.getDouble(ctx, "level"));
+                                    return boobResult(ctx);
+                                })))
+                .then(Commands.literal("rotation")
+                        .then(Commands.argument("strength",
+                                        DoubleArgumentType.doubleArg(BoobSizing.MIN_ROTATION,
+                                                BoobSizing.MAX_ROTATION))
+                                .executes(ctx -> {
+                                    AbstractClientPlayer player = localPlayer(ctx);
+                                    if (player == null) {
+                                        return 0;
+                                    }
+                                    BoobSizing.setRotation(player.getUUID(),
+                                            (float) DoubleArgumentType.getDouble(ctx, "strength"));
+                                    return boobResult(ctx);
+                                })))
+                .then(Commands.literal("next").executes(ctx -> boobStep(ctx, 1)))
+                .then(Commands.literal("prev").executes(ctx -> boobStep(ctx, -1)))
+                .then(Commands.literal("clip")
+                        .then(Commands.literal("on").executes(ctx -> setClip(ctx, true)))
+                        .then(Commands.literal("off").executes(ctx -> setClip(ctx, false)))
+                        .then(Commands.argument("maxZ", DoubleArgumentType.doubleArg(-16.0, 16.0))
+                                .executes(ctx -> {
+                                    AbstractClientPlayer player = localPlayer(ctx);
+                                    if (player == null) {
+                                        return 0;
+                                    }
+                                    BoobSizing.setClip(player.getUUID(), true,
+                                            (float) DoubleArgumentType.getDouble(ctx, "maxZ"));
+                                    return boobResult(ctx);
+                                })))
+                .then(Commands.literal("reset").executes(ctx -> {
+                    AbstractClientPlayer player = localPlayer(ctx);
+                    if (player == null) {
+                        return 0;
+                    }
+                    BoobSizing.reset(player.getUUID());
+                    return boobResult(ctx);
+                }))
+                .then(Commands.literal("save").executes(ctx -> {
+                    BoobSizing.saveNow();
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                            "Saved chest sizing to config/gce/figura/boobs.json"), false);
+                    return 1;
+                }));
+    }
+
+    private static int boobStep(CommandContext<CommandSourceStack> ctx, int direction) {
+        AbstractClientPlayer player = localPlayer(ctx);
+        if (player == null) {
+            return 0;
+        }
+        BoobSizing.step(player.getUUID(), direction);
+        return boobResult(ctx);
+    }
+
+    private static int setClip(CommandContext<CommandSourceStack> ctx, boolean enabled) {
+        AbstractClientPlayer player = localPlayer(ctx);
+        if (player == null) {
+            return 0;
+        }
+        BoobSizing.setClip(player.getUUID(), enabled, BoobSizing.get(player.getUUID()).clipMaxZ);
+        return boobResult(ctx);
+    }
+
+    private static int boobInfo(CommandContext<CommandSourceStack> ctx) {
+        AbstractClientPlayer player = localPlayer(ctx);
+        if (player == null) {
+            return 0;
+        }
+        String message = BoobSizing.describe(player.getUUID());
+        ctx.getSource().sendSuccess(() -> Component.literal(message), false);
+        return 1;
+    }
+
+    private static int boobResult(CommandContext<CommandSourceStack> ctx) {
+        BoobSizing.saveNow();
+        return boobInfo(ctx);
+    }
+
+    private static AbstractClientPlayer localPlayer(CommandContext<CommandSourceStack> ctx) {
+        AbstractClientPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            ctx.getSource().sendFailure(Component.literal("No local player"));
+        }
+        return player;
+    }
+
     private static int startStress(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx,
                                    int seconds, int count) {
         AbstractClientPlayer player = Minecraft.getInstance().player;
@@ -219,7 +326,7 @@ public final class FiguraClientCommands {
         int actual = FiguraTailStressTest.start(seconds, count,
                 player.getX(), player.getY(), player.getZ());
         if (actual <= 0) {
-            ctx.getSource().sendFailure(Component.literal("Could not load the bundled tail model"));
+            ctx.getSource().sendFailure(Component.literal("Could not load the stress-test tail model"));
             return 0;
         }
         ctx.getSource().sendSuccess(() -> Component.literal(

@@ -4,9 +4,11 @@ import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Button;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.ColorSelector;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
+import com.lowdragmc.lowdraglib2.gui.ui.elements.Slider;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
 import dev.vfyjxf.taffy.style.AlignItems;
 import dev.vfyjxf.taffy.style.FlexDirection;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import org.gradezk.gce.AttachmentData.IEditor;
@@ -14,14 +16,18 @@ import org.gradezk.gce.Client.UI.SkinToneSliderElement;
 import org.gradezk.gce.Client.UI.editor.EditorTextures;
 import org.gradezk.gce.Client.UI.editor.EditorWidgets;
 import org.gradezk.gce.Utils.ColorUtils;
+import org.gradezk.gce.api.editor.BodyTabSection;
+import org.gradezk.gce.api.editor.BodyTabSections;
 import org.gradezk.gce.api.editor.EditorTab;
 import org.gradezk.gce.api.editor.EditorTabContext;
 import org.gradezk.gce.api.editor.SkinTonePalettes;
+import org.gradezk.gce.figura.client.BoobSizing;
 import org.gradezk.gce.gcemod;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /** Gender, skin tone and eye colour. */
 public final class BodyTab implements EditorTab {
@@ -31,10 +37,14 @@ public final class BodyTab implements EditorTab {
 
     private Button maleButton;
     private Button femaleButton;
+    private UIElement chestSection;
+    private Slider.Horizontal chestSlider;
+    private Label chestValue;
     private SkinToneSliderElement toneSlider;
     private Label hexLabel;
     private final List<UIElement> swatches = new ArrayList<>();
     private final List<Integer> swatchColors = new ArrayList<>();
+    private final List<BodyTabSection> sections = new ArrayList<>();
     private int[] activePalette = SkinTonePalettes.DEFAULT;
 
     @Override
@@ -59,6 +69,7 @@ public final class BodyTab implements EditorTab {
 
     @Override
     public UIElement buildOptions(EditorTabContext ctx) {
+        sections.clear();
         var root = EditorWidgets.optionsRoot(10.0F);
 
         var gender = EditorWidgets.section("GENDER / PRESENTATION");
@@ -80,6 +91,30 @@ public final class BodyTab implements EditorTab {
         gender.addChildren(row, EditorWidgets.label(
                 "Body model used by clothing layers and the preview.", EditorWidgets.TEXT_DIM, 6));
         root.addChild(gender);
+
+        // Female-only chest size. The value lives in the Figura body config so
+        // it applies immediately and matches what /gcefigura boobs reports.
+        chestSection = EditorWidgets.section("CHEST");
+        chestSlider = new Slider.Horizontal();
+        chestSlider.layout(layout -> {
+            layout.widthPercent(100);
+            layout.height(EditorWidgets.s(18.0F));
+        });
+        chestSlider.sliderStyle(style -> style
+                .trackSize(EditorWidgets.s(3.0F))
+                .handleSize(EditorWidgets.s(10.0F))
+                .sliderStep(0.05F));
+        chestSlider.setRange(0.0F, 1.0F);
+        chestSlider.setOnValueChanged(value -> {
+            var player = Minecraft.getInstance().player;
+            if (player != null) {
+                BoobSizing.setSize(player.getUUID(), value);
+            }
+            updateChestValue(value);
+        });
+        chestValue = EditorWidgets.label("", EditorWidgets.TEXT_DIM, 6.0F);
+        chestSection.addChildren(chestSlider, chestValue);
+        root.addChild(chestSection);
 
         var skin = EditorWidgets.section("SKIN TONE");
         toneSlider = new SkinToneSliderElement();
@@ -130,6 +165,12 @@ public final class BodyTab implements EditorTab {
         eyes.addChild(picker);
         root.addChild(eyes);
 
+        // Race/species body presentation contributed through the API.
+        for (BodyTabSection section : BodyTabSections.sections()) {
+            sections.add(section);
+            root.addChild(section.build(ctx));
+        }
+
         refresh(ctx.data());
         return root;
     }
@@ -160,6 +201,30 @@ public final class BodyTab implements EditorTab {
             hexLabel.setText(Component.literal(ColorUtils.hex(data.getSkinColor())));
         }
         refreshSwatches(data);
+        refreshChest(data);
+        for (BodyTabSection section : sections) {
+            section.refresh(data);
+        }
+    }
+
+    /** The slider only applies while the female body layer is in use. */
+    private void refreshChest(IEditor data) {
+        if (chestSection != null) {
+            chestSection.setDisplay(data.isFemale());
+        }
+        if (chestSlider != null) {
+            var player = Minecraft.getInstance().player;
+            float size = player != null ? BoobSizing.size(player.getUUID()) : 0.0F;
+            chestSlider.setValue(size, false);
+            updateChestValue(size);
+        }
+    }
+
+    private void updateChestValue(float value) {
+        if (chestValue != null) {
+            chestValue.setText(Component.literal(
+                    String.format(Locale.ROOT, "Size: %d%%", Math.round(value * 100.0F))));
+        }
     }
 
     /**

@@ -26,7 +26,7 @@ import java.util.List;
 
 /**
  * Client-side stress test: renders N independently simulated copies of the
- * bundled tail as spinning actors around the player.
+ * stress-test tail as spinning actors around the player.
  *
  * <p>This is deliberately not a real entity. Nothing is sent to the server and
  * no chunks are modified; each instance owns a {@link FiguraAvatar} with its own
@@ -60,7 +60,7 @@ public final class FiguraTailStressTest {
         List<FiguraAvatar> avatars = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             try {
-                avatars.add(FiguraModelLoader.loadResource(FiguraBuiltinModels.TAIL_MODEL));
+                avatars.add(FiguraModelLoader.loadResource(FiguraBuiltinModels.STRESS_TAIL_MODEL));
             } catch (Exception e) {
                 LOGGER.warn("Stress test could not load tail #{}: {}", i, e.toString());
                 break;

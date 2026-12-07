@@ -23,11 +23,12 @@ accessory and never hides the player.
 ## Bundled default models
 
 Models in `src/main/resources/assets/gce/figura/default/` are loaded from the
-mod jar and render on every player **by default**. The bundled `tail.bbmodel`
-is the first one. They are accessories: they never hide the vanilla player.
+mod jar and render on every player **by default**. The list is empty by
+default: the old tail moved to CountryRPG as a race layer. They are
+accessories: they never hide the vanilla player.
 
-* Add another one by dropping a `.bbmodel` there and adding its classpath path
-  to `FiguraBuiltinModels.MODELS`.
+* Add one by dropping a `.bbmodel` there and adding its classpath path to
+  `FiguraBuiltinModels.MODELS`.
 * Toggle them with `/gcefigura defaults on` / `off`. The setting is stored in
   `config/gce/figura/default_models.properties`.
 * See `FIGURA_AI_GUIDE.md` for the full workflow and invariants.
@@ -37,12 +38,84 @@ is the first one. They are accessories: they never hide the vanilla player.
 Layers are drawn back-to-front:
 
 1. **Base** model (`/gcefigura load`, or auto-discovered from the player folder).
-2. **Bundled defaults** (the tail, and any model added to `FiguraBuiltinModels`).
+2. **Bundled defaults** (any model added to `FiguraBuiltinModels`).
 3. **Manual overlays** (`/gcefigura add`), in the order they were added.
 4. **Editor hair model**, selected by the GCE editor's hair id.
+5. **Extra layers** registered by content mods (race tails, horns, …) plus the
+   built-in female body layer.
 
 Every `.bbmodel` inside an overlay folder is loaded, so several models can be
 stacked at once.
+
+### Female body layer
+
+Female sheets load `assets/gce/figura/body/boobs.bbmodel` as an extra layer.
+Its texture is recoloured through the same skin-tone mapping as the player
+skin, so it follows the selected skin colour. The model uses the legacy
+`physBoob` group, so it also animates as cloth.
+
+Chest size is procedural and driven by three artist references in the same
+folder:
+
+```
+boobs.bbmodel           size 0.0 (base)
+bigger_boobs.bbmodel    size 0.5 (mid reference)
+maximum_boobs.bbmodel   size 1.0 (maximum)
+```
+
+The references supply only the cube's Y/Z extents. GCE scales the base cube
+from its top corner (so the top edge stays put), keeps UVs and texture mapping
+untouched, and leaves the authored pivot in place. The droop is a separate
+strength: full at size 0, easing to 80% by size 0.5 and holding beyond that.
+`/gcefigura boobs rotation <0..2>` scales it (1 = art, 0 = horizontal).
+
+* The `BODY` tab of the character editor has a `CHEST` slider, shown only for
+  female sheets.
+* `/gcefigura boobs size <0..1>` sets an exact level, `/gcefigura boobs next`
+  / `prev` step it.
+* A clip plane just inside the torso's back (`z = 2.0` in avatar space, change
+  with `/gcefigura boobs clip <maxZ>`) removes every quad that would poke
+  through the player. It is applied to the geometry before submission, so it
+  works at the maximum size and does not need a stencil buffer (the 1.21 main
+  framebuffer has none) or change the UVs.
+* `/gcefigura boobs clip on|off` and `/gcefigura boobs reset` are available for
+  debugging.
+
+```
+/gcefigura boobs
+/gcefigura boobs size <0..1>
+/gcefigura boobs next | prev
+/gcefigura boobs rotation <0..2>
+/gcefigura boobs clip <maxZ> | clip on | clip off
+/gcefigura boobs reset
+/gcefigura boobs save
+```
+
+Sizing is per-player, client-side and persisted in
+`config/gce/figura/boobs.json`.
+
+### Extra layers (races/species)
+
+`org.gradezk.gce.api.figura.FiguraLayerRegistry` lets a content mod return
+layers per player:
+
+```java
+FiguraLayerRegistry.register((player, editor) -> {
+    if (editor.getTrait("mymod:race", "human").equals("oni")) {
+        return List.of(new FiguraLayerRegistry.LayerSpec(
+                "mymod:horns",
+                "assets/mymod/figura/horns/oni/horn_1.bbmodel",
+                MyMod.class, // class loader that can see the resource
+                true,        // skin-tinted
+                110));       // draw order
+    }
+    return List.of();
+});
+```
+
+`skinTinted` converts the model texture to luminance once and multiplies it by
+the current skin colour every frame, so horns and body pieces match a custom
+skin tone without reloading the model while the slider moves.
 
 ### Hair layers
 
@@ -62,6 +135,13 @@ hair model in these places (first match per root, all matches are stacked):
 So dropping `hair1.bbmodel` next to the base model, next to its folder, or in
 `Downloads` is enough — no command required. Empty results are re-scanned every
 ~1.5 s, so adding a file while the game is running also works.
+
+A hair id can also ship inside the mod jar as
+`assets/gce/figura/hair/hair<N>.bbmodel` plus an optional
+`hair<N>.physics.json`. The bundled layer is used only when no filesystem model
+matches that id, so a player can still override it. `hair1` is the Physbone API
+Example; its sidecar recreates the Lua-authored `HairPhysics` bone and the
+`setNodeDensity(0)` calls without executing Lua.
 
 ### Hair colour
 
@@ -98,6 +178,7 @@ auto-generation) in Java.
 /gcefigura debug                           # show base/hair layers currently loaded
 /gcefigura defaults                        # show bundled default layers
 /gcefigura defaults on|off                  # toggle bundled default layers
+/gcefigura boobs                            # interactive chest-layer tuning
 /gcefigura clear                           # clear base + overlays
 /gcefigura reload                          # re-read all model folders
 /gcefigura list
@@ -188,9 +269,9 @@ skins). `worldCollision` makes the tip collide with world block shapes; it
 pushes out along the block face while preserving bone length, so the tail bends
 around walls instead of snapping inward.
 
-The bundled tail uses chain inference, body collision, world collision, and
-increased `airResistance` plus extra last-segment damping so it still sways but
-reacts much less to running and jumps.
+The tail model shipped by CountryRPG uses chain inference, body collision,
+world collision, and increased `airResistance` plus extra last-segment damping
+so it still sways but reacts much less to running and jumps.
 
 ### Native solver
 
@@ -220,7 +301,8 @@ physics time and microseconds per tail.
 /gcefigura stress stop
 ```
 
-Spawns `count` (default 300) rotating copies of the bundled tail in a grid around
+Spawns `count` (default 300) rotating copies of the stress-test tail
+(`assets/gce/figura/stress/tail.bbmodel`, not a default layer) in a grid around
 the player for the given number of seconds, then deletes them and releases their
 physics state. The F3 blue lines show both the local player's and the stress
 run's physics cost. See `PHYSICS_PERFORMANCE.md` for the measured budget.

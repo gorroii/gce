@@ -41,6 +41,15 @@ public interface EditorTab {
         return Component.empty();
     }
 
+    /**
+     * Whether this step applies to the current character sheet. Hidden tabs
+     * stay registered but are removed from the rail; the editor switches away
+     * automatically when a change makes the active tab inapplicable.
+     */
+    default boolean visible(IEditor data) {
+        return true;
+    }
+
     /** Drives the check mark in the left rail. */
     default boolean isComplete(IEditor data) {
         return true;

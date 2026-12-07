@@ -28,12 +28,17 @@ public final class FiguraBuiltinModels {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("gce-figura");
 
-    /** Classpath paths of the bundled default layers, in render order. */
-    public static final String TAIL_MODEL = "assets/gce/figura/default/tail.bbmodel";
+    /**
+     * Tail model used by the stress test. It is not a default layer: race
+     * content (CountryRPG) owns the visible tail and its selection.
+     */
+    public static final String STRESS_TAIL_MODEL = "assets/gce/figura/stress/tail.bbmodel";
 
-    private static final List<String> MODELS = new ArrayList<>(List.of(
-            TAIL_MODEL
-    ));
+    /**
+     * Classpath paths of the bundled default layers, in render order. Empty by
+     * default; addons can register their own with {@link #register(String)}.
+     */
+    private static final List<String> MODELS = new ArrayList<>();
 
     private static volatile Boolean enabled;
 

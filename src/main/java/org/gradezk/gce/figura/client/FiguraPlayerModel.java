@@ -9,6 +9,8 @@ import net.minecraft.world.phys.Vec3;
 import org.gradezk.gce.AttachmentData.ClothesDataComponents;
 import org.gradezk.gce.AttachmentData.IEditor;
 import org.gradezk.gce.Utils.ColorUtils;
+import org.gradezk.gce.api.figura.FiguraLayerRegistry;
+import org.gradezk.gce.figura.model.FiguraRenderOptions;
 import org.gradezk.gce.figura.model.VanillaModelData;
 import org.gradezk.gce.figura.parsers.FiguraAvatar;
 import org.gradezk.gce.figura.parsers.FiguraModelLoader;
@@ -18,6 +20,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -36,12 +41,18 @@ import java.util.stream.Stream;
 public final class FiguraPlayerModel {
 
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("gce-figura");
+    /** Female body layer; its texture is recoloured to the current skin tone. */
+    private static final String BOOBS_MODEL = "assets/gce/figura/body/boobs.bbmodel";
+    /** Id of the built-in layer that reacts to the interactive body tuning. */
+    private static final String BOOBS_LAYER_ID = "gce:boobs";
 
     private FiguraAvatar base;
     private final List<FiguraAvatar> manualOverlays = new ArrayList<>();
     private List<FiguraAvatar> defaultLayers;
     private final Map<Integer, List<FiguraAvatar>> hairCache = new ConcurrentHashMap<>();
     private final Map<Integer, Long> hairCacheTime = new ConcurrentHashMap<>();
+    private final Map<String, ExtraLayer> extraLayers = new LinkedHashMap<>();
+    private List<ExtraLayer> currentExtraLayers = List.of();
 
     public FiguraPlayerModel(FiguraAvatar base) {
         this.base = base;
@@ -57,7 +68,7 @@ public final class FiguraPlayerModel {
 
     public boolean isEmpty() {
         return base == null && getDefaultLayers().isEmpty()
-                && manualOverlays.isEmpty() && hairCache.isEmpty();
+                && manualOverlays.isEmpty() && hairCache.isEmpty() && currentExtraLayers.isEmpty();
     }
 
     /** Bundled default layers (e.g. the tail) for this player. */
@@ -111,6 +122,11 @@ public final class FiguraPlayerModel {
         layers.addAll(getDefaultLayers());
         layers.addAll(manualOverlays);
         layers.addAll(getHairLayers(editor.getHair()));
+        for (ExtraLayer extra : refreshExtraLayers(player, editor)) {
+            if (extra.avatar != null) {
+                layers.add(extra.avatar);
+            }
+        }
         return layers;
     }
 
@@ -125,7 +141,8 @@ public final class FiguraPlayerModel {
                         : base.getName() + " @ " + base.getFolder())
                 .append(" defaults=").append(getDefaultLayers().size())
                 .append(" overlays=").append(manualOverlays.size())
-                .append(" hairModels=").append(hair.size());
+                .append(" hairModels=").append(hair.size())
+                .append(" extraLayers=").append(currentExtraLayers.size());
         boolean nativePhysics = false;
         for (FiguraAvatar layer : getRenderLayers(player)) {
             if (layer.getPhysics() != null && layer.getPhysics().isNativeActive()) {
@@ -184,6 +201,22 @@ public final class FiguraPlayerModel {
         for (FiguraAvatar layer : hair) {
             layer.update(timeTicks, vanilla, avatarToWorld);
         }
+        currentExtraLayers = refreshExtraLayers(player, editor);
+        for (ExtraLayer extra : currentExtraLayers) {
+            if (extra.avatar != null) {
+                if (BOOBS_LAYER_ID.equals(extra.id)) {
+                    float size = BoobSizing.size(player.getUUID());
+                    float rotation = BoobSizing.rotation(player.getUUID());
+                    if (Float.compare(size, extra.appliedBoobSize) != 0
+                            || Float.compare(rotation, extra.appliedBoobRotation) != 0) {
+                        BoobSizing.apply(extra.avatar, size, rotation);
+                        extra.appliedBoobSize = size;
+                        extra.appliedBoobRotation = rotation;
+                    }
+                }
+                extra.avatar.update(timeTicks, vanilla, avatarToWorld);
+            }
+        }
     }
 
     public void render(AbstractClientPlayer player, PoseStack pose, MultiBufferSource buffers,
@@ -204,6 +237,105 @@ public final class FiguraPlayerModel {
         }
         for (FiguraAvatar layer : hair) {
             layer.render(pose, buffers, light, overlay, alpha, vanilla, hairTint, "hair");
+        }
+        // Skin-tinted extras use a desaturated texture at load time and the
+        // current skin colour as a per-frame multiply, so dragging the skin
+        // slider does not reload the model.
+        int skinTint = editor.getSkinColor() & 0xFFFFFF;
+        for (ExtraLayer extra : currentExtraLayers) {
+            if (extra.avatar == null) {
+                continue;
+            }
+            FiguraRenderOptions options = null;
+            if (BOOBS_LAYER_ID.equals(extra.id)) {
+                options = BoobSizing.renderOptions(player.getUUID());
+            }
+            if (extra.skinTinted) {
+                extra.avatar.render(pose, buffers, light, overlay, alpha, vanilla, skinTint, "*", options);
+            } else {
+                extra.avatar.render(pose, buffers, light, overlay, alpha, vanilla,
+                        0xFFFFFF, null, options);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    //  extra (race/species/body) layers
+    // ------------------------------------------------------------------
+
+    /**
+     * Rebuilds the dynamic layer list. Cheap when nothing changed: the model
+     * is only reloaded when its path or skin-tone tint changes.
+     */
+    private List<ExtraLayer> refreshExtraLayers(AbstractClientPlayer player, IEditor editor) {
+        List<FiguraLayerRegistry.LayerSpec> specs = new ArrayList<>();
+        // Built-in female body layer. It goes through the same skin-tone map as
+        // the player skin, so the chest matches the selected skin colour.
+        if (editor.isFemale()) {
+            specs.add(new FiguraLayerRegistry.LayerSpec(BOOBS_LAYER_ID, BOOBS_MODEL,
+                    FiguraPlayerModel.class, true, 5));
+        }
+        specs.addAll(FiguraLayerRegistry.layersFor(player, editor));
+        specs.sort(Comparator.comparingInt(FiguraLayerRegistry.LayerSpec::order));
+
+        Map<String, ExtraLayer> next = new LinkedHashMap<>();
+        Set<String> seen = new HashSet<>();
+        for (FiguraLayerRegistry.LayerSpec spec : specs) {
+            if (spec == null || !seen.add(spec.id())) {
+                continue;
+            }
+            String signature = spec.model() + '|' + spec.skinTinted() + '|' + spec.order();
+            ExtraLayer existing = extraLayers.get(spec.id());
+            if (existing == null || !existing.signature.equals(signature)) {
+                FiguraAvatar avatar = loadExtraLayer(spec);
+                if (existing != null) {
+                    closeAvatar(existing.avatar);
+                }
+                existing = new ExtraLayer(spec.id(), signature, avatar, spec.skinTinted());
+                extraLayers.put(spec.id(), existing);
+            }
+            next.put(spec.id(), existing);
+        }
+        for (String id : new ArrayList<>(extraLayers.keySet())) {
+            if (!next.containsKey(id)) {
+                closeAvatar(extraLayers.remove(id).avatar);
+            }
+        }
+        return new ArrayList<>(next.values());
+    }
+
+    private static FiguraAvatar loadExtraLayer(FiguraLayerRegistry.LayerSpec spec) {
+        try {
+            // White tint = desaturate once. The real skin colour is applied as
+            // a cheap vertex tint every frame.
+            int loadTint = spec.skinTinted() ? 0xFFFFFF : 0;
+            return FiguraModelLoader.loadResource(spec.model(), spec.owner(), loadTint);
+        } catch (Exception e) {
+            LOGGER.error("Failed to load extra Figura layer {} ({}): {}",
+                    spec.id(), spec.model(), e.getMessage(), e);
+            return null;
+        }
+    }
+
+    private static void closeAvatar(FiguraAvatar avatar) {
+        if (avatar != null && avatar.getPhysics() != null) {
+            avatar.getPhysics().close();
+        }
+    }
+
+    private static final class ExtraLayer {
+        final String id;
+        final String signature;
+        final FiguraAvatar avatar;
+        final boolean skinTinted;
+        float appliedBoobSize = Float.NaN;
+        float appliedBoobRotation = Float.NaN;
+
+        ExtraLayer(String id, String signature, FiguraAvatar avatar, boolean skinTinted) {
+            this.id = id;
+            this.signature = signature;
+            this.avatar = avatar;
+            this.skinTinted = skinTinted;
         }
     }
 
@@ -290,6 +422,22 @@ public final class FiguraPlayerModel {
         // Explicitly registered paths (persisted by /gcefigura hairmodel).
         for (Path override : FiguraAvatarRegistry.getHairOverrides(hairId)) {
             loadModels(override, result, loadedFiles);
+        }
+
+        // Bundled hair models ship with the mod and act as a fallback, so a
+        // hair id always has a 3D layer even when no folder/override exists.
+        // A filesystem model for the same id wins, which lets players override
+        // the bundled one by dropping their own hair<N>.bbmodel in place.
+        if (result.isEmpty()) {
+            String resource = "assets/gce/figura/hair/hair" + hairId + ".bbmodel";
+            if (FiguraModelLoader.hasResource(resource)) {
+                try {
+                    result.add(FiguraModelLoader.loadResource(resource));
+                } catch (Exception e) {
+                    LOGGER.error("Failed to load bundled hair model {}: {}",
+                            resource, e.getMessage(), e);
+                }
+            }
         }
 
         return result;

@@ -1,4 +1,9 @@
 {
   "block.gce.display_bar": "Display Bar",
-  "item.gce.display_bar": "Display Bar"
+  "item.gce.display_bar": "Display Bar",
+  "key.gce.category": "GCE",
+  "key.gce.open_inventory": "Open Inventory",
+  "key.gce.undress_top": "Undress Top",
+  "key.gce.tie_hair": "Tie Hair",
+  "key.gce.open_editor": "Open Editor"
 }

@@ -6,7 +6,16 @@ keep the renderer and physics stable.
 
 ## What exists now
 
-* A bundled `tail.bbmodel` renders on **every player by default**.
+* The default-layer list ships **empty**; the old tail is a CountryRPG race
+  layer now.
+* Female sheets get a built-in body layer (`figura/body/boobs.bbmodel`) whose
+  texture follows the skin tone.
+* That layer supports procedural sizing from the `BODY` tab's `CHEST` slider
+  (female only): the Y/Z extents of `boobs`, `bigger_boobs` and
+  `maximum_boobs` define the ramp, the top edge stays anchored, and a clip
+  plane just inside the torso back hides any poke-through without touching
+  UVs. See `client/BoobSizing.java`.
+* Content mods can add race/species layers through `api/figura/FiguraLayerRegistry`.
 * Default layers are loaded from the mod jar, not from disk.
 * Physics presets are named and extensible (`standard`, `boob`, `tail`, `hair`,
   `skirt`, `cape`).
@@ -34,6 +43,10 @@ keep the renderer and physics stable.
    sidecar `preset` field so rope/breast models keep working.
 6. **Keep Blockbench pixel units.** The renderer divides by 16 at the root.
    Do not convert model coordinates to blocks inside parts.
+7. **Do not add a stencil pass for body clipping.** The 1.21 main framebuffer
+   has only a depth texture. `FiguraRenderOptions` clips quads geometrically in
+   avatar space before submission; reuse it instead of adding a custom shader
+   or an offscreen framebuffer.
 
 ## File map
 
@@ -41,8 +54,10 @@ keep the renderer and physics stable.
 | --- | --- |
 | `parsers/FiguraModelLoader.java` | Parses `.bbmodel` + texture + sidecar. Supports filesystem and classpath models. |
 | `parsers/FiguraAvatar.java` | Per-player update/render of one avatar. Chooses cutout vs translucent per texture. |
+| `api/figura/FiguraLayerRegistry.java` | Extension point for extra per-player layers (races, horns, tails). |
+| `api/editor/BodyTabSections.java` | Extension point for extra BODY-tab sections. |
 | `client/FiguraBuiltinModels.java` | List of bundled default models and the enable flag. |
-| `client/FiguraPlayerModel.java` | Layer stack for one player: base, defaults, manual overlays, hair. |
+| `client/FiguraPlayerModel.java` | Layer stack for one player: base, defaults, manual overlays, hair, extras. |
 | `client/FiguraAvatarRegistry.java` | Per-UUID cache, auto-discovery, hair overrides. |
 | `physics/PhysBoneManager.java` | Scans bones/colliders and runs the pendulum simulation (Java fallback + native bridge). |
 | `physics/NativePhysicsSolver.java` | Loads the optional Rust JNI library and owns one native state handle. |
@@ -54,9 +69,10 @@ keep the renderer and physics stable.
 
 ```
 base avatar (may hide vanilla body)
-  -> bundled defaults (tail)
+  -> bundled defaults
   -> manual overlays (/gcefigura add)
   -> editor hair layers
+  -> extra layers sorted by LayerSpec.order (female body, race tail/horns)
 ```
 
 All layers use the same pose stack and `VanillaModelData`. A layer whose groups
@@ -73,7 +89,6 @@ are named `Body`, `Head`, `LeftArm`, ... follows the vanilla part transforms via
 2. Optional physics: add `<name>.physics.json` next to it (schema below).
 3. Add the classpath path to `FiguraBuiltinModels.MODELS`:
    ```java
-   "assets/gce/figura/default/tail.bbmodel",
    "assets/gce/figura/default/your_model.bbmodel"
    ```
 4. Build with `gradlew processResources` and confirm the file exists under
@@ -82,6 +97,32 @@ are named `Body`, `Head`, `LeftArm`, ... follows the vanilla part transforms via
 The list order is the draw order. A default layer is created once per player.
 Addons can append a layer at runtime with
 `FiguraBuiltinModels.register("assets/yourmod/path.bbmodel")`.
+
+Bundled hair layers follow the same idea but are selected by editor hair id:
+`assets/gce/figura/hair/hair<N>.bbmodel` (+ optional
+`hair<N>.physics.json`). They are a fallback: a filesystem model for the same
+id (see `FiguraPlayerModel.loadHairLayers`) wins, so players can override them.
+
+## Add an extra (race/species) layer
+
+Register a `FiguraLayerRegistry.Provider` during client setup. It is asked every
+frame, so it can react to editor traits:
+
+```java
+FiguraLayerRegistry.register((player, editor) -> List.of(
+        new FiguraLayerRegistry.LayerSpec(
+                "mymod:horns",
+                "assets/mymod/figura/horns/horn_1.bbmodel",
+                MyMod.class,       // resource class loader
+                true,              // skin-tinted
+                110)));            // draw order
+```
+
+`FiguraModelLoader.loadResource(path, owner, tint)` reads the model and its
+sidecar through the owner's class loader. A skin-tinted layer is desaturated once
+and multiplied by the live skin colour at render time, so slider changes do not
+reload the model. Tint mode/path changes reload the layer automatically.
+`BodyTabSections.register(...)` adds a matching selector to the BODY tab.
 
 ## Add a physics preset
 
@@ -196,7 +237,7 @@ there is no `BoneEnd` child does the manager infer it:
 
 With `chain: true`, `springForce != 0`, and no explicit `springForce*` child,
 the inferred rest direction becomes the spring equilibrium. This is what keeps
-the bundled tail from collapsing straight down. Without `chain: true` the old
+the tail model from collapsing straight down. Without `chain: true` the old
 PhysboneAPI behaviour is preserved exactly.
 
 ## Physics naming conventions
@@ -287,8 +328,8 @@ Before calling a model change done:
 5. The layer does not set `hideVanilla` (no `script.lua` is the normal case).
 6. If physics looks wrong, test both with and without the sidecar: an empty
    sidecar must leave the model static.
-7. Check `debug` in game: the default count is > 0 and hair/overlay counts are
-   unchanged.
+7. Check `debug` in game: the default/extra counts match your content and
+   hair/overlay counts are unchanged.
 8. Physics changes: keep `simulateJava` and `rust/gce_physics/src/lib.rs`
    numerically identical, then run `cargo build --release` and
    `gradlew compileJava`.

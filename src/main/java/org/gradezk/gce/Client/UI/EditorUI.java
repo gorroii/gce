@@ -60,6 +60,7 @@ public final class EditorUI {
     private final Host host;
     private final List<EditorTab> tabs = new ArrayList<>();
     private final Map<EditorTab, UIElement> optionPanels = new LinkedHashMap<>();
+    private final Map<EditorTab, UIElement> navItems = new LinkedHashMap<>();
     private final Map<EditorTab, Label> navLabels = new LinkedHashMap<>();
     private final Map<EditorTab, UIElement> navUnderlines = new LinkedHashMap<>();
 
@@ -108,8 +109,9 @@ public final class EditorUI {
         root.addChild(buildTopBar());
         root.addChild(buildBottomBar());
 
-        if (!tabs.isEmpty()) {
-            showTab(tabs.get(0));
+        EditorTab first = firstVisibleTab();
+        if (first != null) {
+            showTab(first);
         }
         refreshAll();
         return root;
@@ -233,6 +235,7 @@ public final class EditorUI {
 
             navLabels.put(tab, label);
             navUnderlines.put(tab, underline);
+            navItems.put(tab, item);
 
             item.addChildren(label, underline);
             item.addEventListener(UIEvents.MOUSE_ENTER, event -> {
@@ -617,7 +620,7 @@ public final class EditorUI {
     // =================================================================
 
     private void showTab(EditorTab tab) {
-        if (tab == null) {
+        if (tab == null || !tab.visible(data())) {
             return;
         }
         activeTab = tab;
@@ -644,31 +647,57 @@ public final class EditorUI {
     }
 
     private void updateSideEmblems() {
-        if (tabs.isEmpty() || activeTab == null || prevEmblemIcon == null || nextEmblemIcon == null) {
+        List<EditorTab> visible = visibleTabs();
+        if (visible.isEmpty() || activeTab == null || prevEmblemIcon == null || nextEmblemIcon == null) {
             return;
         }
-        int index = tabs.indexOf(activeTab);
+        int index = visible.indexOf(activeTab);
         if (index < 0) {
             return;
         }
-        EditorTab prev = tabs.get(Math.floorMod(index - 1, tabs.size()));
-        EditorTab next = tabs.get(Math.floorMod(index + 1, tabs.size()));
+        EditorTab prev = visible.get(Math.floorMod(index - 1, visible.size()));
+        EditorTab next = visible.get(Math.floorMod(index + 1, visible.size()));
         prevEmblemIcon.style(style -> style.background(EditorTextures.image(prev.icon())));
         nextEmblemIcon.style(style -> style.background(EditorTextures.image(next.icon())));
     }
 
     private void cycleTab(int direction) {
-        if (tabs.isEmpty()) {
+        List<EditorTab> visible = visibleTabs();
+        if (visible.isEmpty()) {
             return;
         }
-        int index = activeTab == null ? 0 : tabs.indexOf(activeTab);
-        int next = Math.floorMod(index + direction, tabs.size());
-        showTab(tabs.get(next));
+        int index = activeTab == null ? 0 : visible.indexOf(activeTab);
+        int next = Math.floorMod(index + direction, visible.size());
+        showTab(visible.get(next));
+    }
+
+    private List<EditorTab> visibleTabs() {
+        IEditor current = data();
+        List<EditorTab> visible = new ArrayList<>();
+        for (EditorTab tab : tabs) {
+            if (tab.visible(current)) {
+                visible.add(tab);
+            }
+        }
+        return visible;
+    }
+
+    private EditorTab firstVisibleTab() {
+        List<EditorTab> visible = visibleTabs();
+        return visible.isEmpty() ? (tabs.isEmpty() ? null : tabs.get(0)) : visible.get(0);
     }
 
     private void refreshAll() {
+        IEditor current = data();
         for (EditorTab tab : tabs) {
-            tab.refresh(data());
+            tab.refresh(current);
+        }
+        navItems.forEach((key, item) -> item.setDisplay(key.visible(current)));
+        if (activeTab == null || !activeTab.visible(current)) {
+            EditorTab first = firstVisibleTab();
+            if (first != null) {
+                showTab(first);
+            }
         }
         navLabels.forEach((key, label) -> label.textStyle(style -> style
                 .textColor(key == activeTab ? EditorWidgets.TEXT_LIGHT : EditorWidgets.TEXT_DIM)));

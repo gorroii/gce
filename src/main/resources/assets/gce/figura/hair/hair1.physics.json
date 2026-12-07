@@ -1,0 +1,77 @@
+{
+  "bones": [
+    {
+      "part": "HairPhysics",
+      "preset": "standard",
+      "create": true,
+      "set": {
+        "length": 20,
+        "nodeEnd": 12.5,
+        "nodeDensity": 3,
+        "nodeRadius": 0.5,
+        "vecMod": [0.6, 1, 1],
+        "bounce": 0.3
+      }
+    },
+    {
+      "part": "physBoneLeftEar",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRightEar",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope1",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope2",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope3",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope4",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope5",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope6",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope7",
+      "set": {
+        "nodeDensity": 0
+      }
+    },
+    {
+      "part": "physBoneRope8",
+      "set": {
+        "nodeDensity": 0
+      }
+    }
+  ]
+}
