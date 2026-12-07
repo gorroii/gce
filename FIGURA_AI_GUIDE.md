@@ -153,6 +153,9 @@ The Java solver is the reference implementation. Any change to the physics
 algorithm must be made in **both** `simulateJava` and `lib.rs`, or the native
 path will diverge from the fallback.
 
+For the measured cost, the 300-tail budget, the Jolt/Rapier findings and the
+roadmap to a 0.050 ms frame, see `PHYSICS_PERFORMANCE.md`.
+
 ## Sidecar schema (`<name>.physics.json`)
 
 ```json
@@ -224,6 +227,29 @@ Open the vanilla F3 screen to see the local player's physics:
 * white cross = bone tip
 * cyan box = generated player body collider
 * magenta box = `collider*` box from the model
+
+Collider boxes are drawn from the exact `facePos`/`faceNormals`/`faceSize`
+values the solver reads, including its `16 * WORLD_SCALE` conversion. Do not
+switch this back to `part.worldMatrix * cubeFrom/cubeTo`: collider faces are
+built before the part matrices are refreshed, so that version is one frame off.
+
+Physics does **not** rebuild the player transform by hand. `FiguraLivingEntityRendererMixin`
+captures the renderer's live pose at the point where the avatar is drawn, adds
+the camera translation to get world space and appends the same compensation
+`FiguraAvatar.render` uses (`translate(0,1.5,0)`, `rotateZ(180)`, `scale(1/16)`).
+That matrix (`avatarToWorld`) is passed straight to `PhysBoneManager`, so bones
+and colliders always use exactly the transform the model was rendered with. This
+also covers crouch offsets, `entity.getScale()`, `PlayerRenderer.scale` (0.9375)
+and any future renderer changes. Do not replace it with a hand-built
+`T(pos) * Ry * S` again: small differences there show up as the whole debug
+overlay orbiting a point that is not the player.
+
+Generated body colliders are converted from vanilla model space to avatar space
+with **`(-x, 24 - y, z)`** (see `updateBodyColliderGeometry`). Both x and y are
+mirrored: vanilla renders through `scale(-1,-1,1)` and the avatar compensation
+cancels it with `rotateZ(180)`, so the net avatar space has x negated. Using
+`+x` swaps left and right, which makes the leg/arm colliders sit on the opposite
+side and swing with the opposite phase from the visible limbs.
 * blue text `GCE physics: X ms` = wall-clock time of the last physics
   update (summed over the local player's layers, Java + native)
 

@@ -223,7 +223,7 @@ physics time and microseconds per tail.
 Spawns `count` (default 300) rotating copies of the bundled tail in a grid around
 the player for the given number of seconds, then deletes them and releases their
 physics state. The F3 blue lines show both the local player's and the stress
-run's physics cost.
+run's physics cost. See `PHYSICS_PERFORMANCE.md` for the measured budget.
 
 ## Rendering notes
 

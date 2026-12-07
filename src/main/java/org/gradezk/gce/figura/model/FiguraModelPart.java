@@ -31,6 +31,14 @@ public final class FiguraModelPart {
     /** Cached transform from this part's local space into physics space (blocks). */
     public final Matrix4f worldMatrix = new Matrix4f();
 
+    /**
+     * True when this part is a bone, a collider, or an ancestor of one. The
+     * physics pass only refreshes world matrices for these parts; the render
+     * pass builds its own pose stack for everything else, so skipping the rest
+     * cannot change what is drawn.
+     */
+    public boolean physicsRelevant;
+
     /** True when this part came from a Blockbench cube element. */
     public boolean isCube;
     /** Full cube bounds in model space (inflate already applied). */
@@ -39,10 +47,11 @@ public final class FiguraModelPart {
     /** Which cube faces exist (have a usable texture): n, s, e, w, u, d. */
     public final boolean[] cubeFaces = new boolean[6];
 
-    private Vector3f savedOffsetPivot;
-    private Vector3f savedOffsetPos;
-    private Vector3f savedOffsetRot;
-    private Vector3f savedOffsetScale;
+    private final Vector3f savedOffsetPivot = new Vector3f();
+    private final Vector3f savedOffsetPos = new Vector3f();
+    private final Vector3f savedOffsetRot = new Vector3f();
+    private final Vector3f savedOffsetScale = new Vector3f();
+    private boolean vanillaTransformsApplied;
 
     public FiguraModelPart(String name, PartCustomization customization) {
         this.name = name;
@@ -72,29 +81,34 @@ public final class FiguraModelPart {
             return;
         }
 
-        savedOffsetPivot = new Vector3f(customization.offsetPivot);
-        savedOffsetPos = new Vector3f(customization.offsetPos);
-        savedOffsetRot = new Vector3f(customization.offsetRot);
-        savedOffsetScale = new Vector3f(customization.offsetScale);
+        savedOffsetPivot.set(customization.offsetPivot);
+        savedOffsetPos.set(customization.offsetPos);
+        savedOffsetRot.set(customization.offsetRot);
+        savedOffsetScale.set(customization.offsetScale);
+        vanillaTransformsApplied = true;
 
         customization.vanillaVisible = partData.visible;
 
-        Vector3f defaultPivot = new Vector3f(
-                parentType.offsetX - partData.pos.x,
-                parentType.offsetY - partData.pos.y,
-                parentType.offsetZ - partData.pos.z);
+        float dx = parentType.offsetX - partData.pos.x;
+        float dy = parentType.offsetY - partData.pos.y;
+        float dz = parentType.offsetZ - partData.pos.z;
 
-        Vector3f newScale = new Vector3f(partData.scale).mul(customization.offsetScale);
-        defaultPivot.mul(newScale);
-        customization.offsetScale(newScale.x, newScale.y, newScale.z);
+        float sx = partData.scale.x * customization.offsetScale.x;
+        float sy = partData.scale.y * customization.offsetScale.y;
+        float sz = partData.scale.z * customization.offsetScale.z;
 
-        customization.addOffsetPivot(defaultPivot.x, defaultPivot.y, defaultPivot.z);
-        customization.addOffsetPos(defaultPivot.x, defaultPivot.y, defaultPivot.z);
+        customization.offsetScale(sx, sy, sz);
+
+        float px = dx * sx;
+        float py = dy * sy;
+        float pz = dz * sz;
+        customization.addOffsetPivot(px, py, pz);
+        customization.addOffsetPos(px, py, pz);
         customization.addOffsetRot(partData.rot.x, partData.rot.y, partData.rot.z);
     }
 
     public void resetVanillaTransforms() {
-        if (savedOffsetPivot == null) {
+        if (!vanillaTransformsApplied) {
             return;
         }
         customization.offsetPivot.set(savedOffsetPivot);
@@ -103,10 +117,7 @@ public final class FiguraModelPart {
         customization.offsetScale.set(savedOffsetScale);
         customization.vanillaVisible = null;
         customization.needsMatrixRecalculation = true;
-        savedOffsetPivot = null;
-        savedOffsetPos = null;
-        savedOffsetRot = null;
-        savedOffsetScale = null;
+        vanillaTransformsApplied = false;
     }
 
     public boolean isChildOf(FiguraModelPart other) {

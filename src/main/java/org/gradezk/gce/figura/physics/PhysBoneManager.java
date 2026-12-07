@@ -48,10 +48,32 @@ public final class PhysBoneManager {
     private float[] nativeColliderData = new float[0];
     private int[] nativeColliderMasks = new int[0];
     private float[] nativeWorldBoxes = new float[0];
-    private float[] worldBoxScratch = new float[6 * 64];
+    /** World snapshot last copied into the native state (see {@link #uploadNativeFrame}). */
+    private float[] lastUploadedWorldBoxes;
+    /** True when the solver should use the shared tick snapshot for this avatar. */
+    private boolean worldShared;
     private boolean nativeEnabled = true;
     /** Wall-clock time of the last physics update, in nanoseconds. */
     private long lastStepNanos = 0L;
+
+    // Reused scratch objects. The physics pass runs for every avatar every
+    // frame; allocating JOML matrices/vectors here was creating tens of
+    // thousands of short-lived objects per frame in crowded scenes.
+    private final Matrix4f scratchRootTransform = new Matrix4f();
+    private final Matrix4f scratchRootWorld = new Matrix4f();
+    private final Matrix4f scratchColliderWorld = new Matrix4f();
+    private final Matrix4f scratchChildMatrix = new Matrix4f();
+    private final Matrix4f scratchChildOp = new Matrix4f();
+    private final Matrix4f scratchChildTmp = new Matrix4f();
+    private final Vector3f scratchPivot = new Vector3f();
+    private final Vector3f scratchAxisX = new Vector3f();
+    private final Vector3f scratchAxisY = new Vector3f();
+    private final Vector3f scratchAxisZ = new Vector3f();
+    private final Vector3f scratchNegAxisX = new Vector3f();
+    private final Vector3f scratchNegAxisY = new Vector3f();
+    private final Vector3f scratchNegAxisZ = new Vector3f();
+    private final Vector3f scratchChildPivot = new Vector3f();
+    private final Vector3f scratchChildRot = new Vector3f();
 
     /** True when this manager is simulated by the native (Rust) solver. */
     public boolean isNativeActive() {
@@ -108,10 +130,53 @@ public final class PhysBoneManager {
         if (manager.hasBodyCollision()) {
             manager.addPlayerBodyColliders(root);
         }
+        manager.computeBlacklistMasks();
+        manager.markPhysicsParts();
         if (!manager.bones.isEmpty() && manager.nativeEnabled) {
             manager.nativeSolver = NativePhysicsSolver.create();
         }
         return manager;
+    }
+
+    /**
+     * Marks every part whose world matrix the physics pass needs: each bone and
+     * collider, plus all of their ancestors. Subtrees that contain neither (for
+     * example decorative cubes of a large avatar) no longer have their
+     * transforms recomputed twice per frame.
+     */
+    private void markPhysicsParts() {
+        for (PhysBone bone : bones) {
+            markUpwards(bone.part);
+        }
+        for (PhysBoneCollider collider : colliders) {
+            markUpwards(collider.part);
+        }
+    }
+
+    private static void markUpwards(FiguraModelPart part) {
+        for (FiguraModelPart p = part; p != null && !p.physicsRelevant; p = p.parent) {
+            p.physicsRelevant = true;
+        }
+    }
+
+    /**
+     * Resolves each bone's collider blacklist into a bit mask once, instead of
+     * walking the collider list and a string set for every bone every frame.
+     */
+    private void computeBlacklistMasks() {
+        for (PhysBone bone : bones) {
+            if (bone.colliderBlacklist.isEmpty()) {
+                bone.colliderBlacklistMask = 0L;
+                continue;
+            }
+            long mask = 0L;
+            for (int i = 0; i < colliders.size() && i < 64; i++) {
+                if (bone.colliderBlacklist.contains(colliders.get(i).id)) {
+                    mask |= 1L << i;
+                }
+            }
+            bone.colliderBlacklistMask = mask;
+        }
     }
 
     private boolean hasBodyCollision() {
@@ -133,21 +198,31 @@ public final class PhysBoneManager {
                 0f, 24f, 0f, -4f, 12f, -2f, 4f, 24f, 2f);
         addBodyCollider(root, "gce_head_collider", ParentType.Head,
                 0f, 24f, 0f, -4f, 24f, -4f, 4f, 32f, 4f);
+        // Fallback geometry only; updateBodyColliderGeometry replaces it with
+        // the real vanilla cubes. Coordinates are already in avatar space, so
+        // the model's left limb has negative x (vanilla x is mirrored).
         addBodyCollider(root, "gce_left_leg_collider", ParentType.LeftLeg,
-                1.9f, 12f, 0f, 0f, 0f, -2f, 4f, 12f, 2f);
-        addBodyCollider(root, "gce_right_leg_collider", ParentType.RightLeg,
                 -1.9f, 12f, 0f, -4f, 0f, -2f, 0f, 12f, 2f);
+        addBodyCollider(root, "gce_right_leg_collider", ParentType.RightLeg,
+                1.9f, 12f, 0f, 0f, 0f, -2f, 4f, 12f, 2f);
         addBodyCollider(root, "gce_left_arm_collider", ParentType.LeftArm,
-                5f, 22f, 0f, 4f, 12f, -2f, 8f, 24f, 2f);
-        addBodyCollider(root, "gce_right_arm_collider", ParentType.RightArm,
                 -5f, 22f, 0f, -8f, 12f, -2f, -4f, 24f, 2f);
+        addBodyCollider(root, "gce_right_arm_collider", ParentType.RightArm,
+                5f, 22f, 0f, 4f, 12f, -2f, 8f, 24f, 2f);
     }
 
     /**
      * Rebuilds a generated body collider from the actual vanilla part cubes.
-     * The vanilla model has y pointing down from the neck, so physics y is
-     * {@code 24 - vanillaY}; that mapping also positions legs/arms at their
-     * real pivots and keeps slim/wide skins correct.
+     *
+     * <p>The vanilla player model is rendered through
+     * {@code scale(-1,-1,1) * PlayerRenderer.scale(0.9375) * translate(0,-1.501,0)},
+     * while {@code FiguraAvatar.render} cancels that with
+     * {@code translate(0,1.5,0) * rotateZ(180) * scale(1/16)}. The net avatar
+     * space for a vanilla point {@code v} is therefore
+     * {@code (-v.x, 24 - v.y, v.z)}: <b>x is mirrored</b> as well as y. Using
+     * {@code +v.x} here puts every left/right part on the opposite side, so the
+     * collider for the right leg ends up on the left leg (and swings with the
+     * wrong phase).</p>
      */
     private static void updateBodyColliderGeometry(PhysBoneCollider collider,
                                                    VanillaModelData vanilla) {
@@ -155,12 +230,13 @@ public final class PhysBoneManager {
         if (data == null || !data.hasBounds) {
             return;
         }
-        float pivotX = data.pos.x;
+        float pivotX = -data.pos.x;
         float pivotY = 24f - data.pos.y;
         float pivotZ = -data.pos.z;
 
-        float fromX = pivotX + data.minX;
-        float toX = pivotX + data.maxX;
+        // Negating x flips the interval as well.
+        float fromX = pivotX - data.maxX;
+        float toX = pivotX - data.minX;
         float fromY = pivotY - data.maxY;
         float toY = pivotY - data.minY;
         float fromZ = pivotZ + data.minZ;
@@ -419,11 +495,16 @@ public final class PhysBoneManager {
     // ------------------------------------------------------------------
 
     public void update(FiguraModelPart root, VanillaModelData vanilla, double timeTicks) {
-        update(root, vanilla, timeTicks, new Matrix4f());
+        update(root, vanilla, timeTicks, new Matrix4f().scale(1f / 16f));
     }
 
+    /**
+     * @param avatarToWorld transform from avatar-model units to world space,
+     *                      exactly as the avatar is rendered (already includes
+     *                      the 1/16 model scale and every render compensation).
+     */
     public void update(FiguraModelPart root, VanillaModelData vanilla, double timeTicks,
-                       Matrix4f modelToWorld) {
+                       Matrix4f avatarToWorld) {
         if (bones.isEmpty() && colliders.isEmpty()) {
             lastStepNanos = 0L;
             return;
@@ -447,16 +528,25 @@ public final class PhysBoneManager {
             return;
         }
 
-        Matrix4f rootTransform = new Matrix4f(modelToWorld).scale(1f / 16f);
+        Matrix4f rootTransform = scratchRootTransform.set(avatarToWorld);
 
         // PhysboneAPI builds colliderGroups in RENDER, before part matrices are
-        // refreshed, so colliders use the previous frame's part-to-world data.
+        // refreshed, so model-authored colliders use the previous frame's
+        // part-to-world data. Generated body colliders are different: they must
+        // follow the limbs the player sees *this* frame, otherwise the boxes
+        // lag a frame while walking and the arm/leg swing looks offset.
+        Matrix4f rootWorld = null;
         for (int i = 0; i < colliders.size(); i++) {
             PhysBoneCollider collider = colliders.get(i);
             if (collider.id.startsWith("gce_") && vanilla != null) {
+                if (rootWorld == null) {
+                    rootWorld = computeRootWorld(root, rootTransform, vanilla);
+                }
                 updateBodyColliderGeometry(collider, vanilla);
+                updateBodyColliderBox(collider, vanilla, rootWorld);
+            } else {
+                updateColliderBox(collider, collider.part.worldMatrix);
             }
-            updateColliderBox(collider, collider.part.worldMatrix);
         }
 
         if (nativeSolver != null) {
@@ -492,44 +582,76 @@ public final class PhysBoneManager {
      */
     private void updateTree(FiguraModelPart part, Matrix4f parentWorld,
                             VanillaModelData vanilla, float lastest, float laster) {
+        if (!part.physicsRelevant) {
+            return;
+        }
         part.applyVanillaTransforms(vanilla);
         part.customization.recalculate();
-        Matrix4f world = new Matrix4f(parentWorld).mul(part.customization.positionMatrix);
-        part.worldMatrix.set(world);
+        part.worldMatrix.set(parentWorld).mul(part.customization.positionMatrix);
 
         PhysBone bone = boneByPart.get(part);
         if (bone != null) {
-            Vector3f pivot = new Vector3f(part.customization.pivot)
+            Vector3f pivot = scratchPivot.set(part.customization.pivot)
                     .add(part.customization.offsetPivot);
-            bone.worldMatrix.set(world);
-            bone.worldBase.set(world.transformPosition(pivot));
+            bone.worldMatrix.set(part.worldMatrix);
+            part.worldMatrix.transformPosition(pivot.x, pivot.y, pivot.z, bone.worldBase);
             simulate(bone, lastest, laster);
         }
 
         part.resetVanillaTransforms();
 
         for (FiguraModelPart child : part.children) {
-            updateTree(child, world, vanilla, lastest, laster);
+            updateTree(child, part.worldMatrix, vanilla, lastest, laster);
         }
+    }
+
+    /**
+     * Computes the root part's world matrix without disturbing the offsets that
+     * {@link #updateTree} will apply later in the same frame.
+     */
+    private Matrix4f computeRootWorld(FiguraModelPart root, Matrix4f rootTransform,
+                                      VanillaModelData vanilla) {
+        root.applyVanillaTransforms(vanilla);
+        root.customization.recalculate();
+        scratchRootWorld.set(rootTransform).mul(root.customization.positionMatrix);
+        root.resetVanillaTransforms();
+        return scratchRootWorld;
+    }
+
+    /**
+     * Builds a generated body collider from the current vanilla pose instead of
+     * the previous frame's matrix, so the limb boxes match the rendered limbs.
+     */
+    private void updateBodyColliderBox(PhysBoneCollider collider, VanillaModelData vanilla,
+                                       Matrix4f rootWorld) {
+        FiguraModelPart part = collider.part;
+        part.applyVanillaTransforms(vanilla);
+        part.customization.recalculate();
+        scratchColliderWorld.set(rootWorld).mul(part.customization.positionMatrix);
+        updateColliderBox(collider, scratchColliderWorld);
+        part.resetVanillaTransforms();
     }
 
     /**
      * Rebuilds each collider face exactly like PhysboneAPI: a corner position,
      * three permuted world axes and the face-specific size vector.
      */
-    private static void updateColliderBox(PhysBoneCollider collider, Matrix4f world) {
+    private void updateColliderBox(PhysBoneCollider collider, Matrix4f world) {
         Vector3f to = collider.part.cubeTo;
         float sx = collider.size.x;
         float sy = collider.size.y;
         float sz = collider.size.z;
 
         // Part axes (colNormalX/Y/Z in the Lua).
-        Vector3f ax = world.transformDirection(new Vector3f(1, 0, 0)).normalize();
-        Vector3f ay = world.transformDirection(new Vector3f(0, 1, 0)).normalize();
-        Vector3f az = world.transformDirection(new Vector3f(0, 0, 1)).normalize();
-        Vector3f negAx = new Vector3f(ax).negate();
-        Vector3f negAy = new Vector3f(ay).negate();
-        Vector3f negAz = new Vector3f(az).negate();
+        Vector3f ax = scratchAxisX;
+        Vector3f ay = scratchAxisY;
+        Vector3f az = scratchAxisZ;
+        world.transformDirection(1f, 0f, 0f, ax).normalize();
+        world.transformDirection(0f, 1f, 0f, ay).normalize();
+        world.transformDirection(0f, 0f, 1f, az).normalize();
+        Vector3f negAx = scratchNegAxisX.set(-ax.x, -ax.y, -ax.z);
+        Vector3f negAy = scratchNegAxisY.set(-ay.x, -ay.y, -ay.z);
+        Vector3f negAz = scratchNegAxisZ.set(-az.x, -az.y, -az.z);
 
         // s
         setFace(collider, PhysBoneCollider.FACE_S, world,
@@ -610,7 +732,12 @@ public final class PhysBoneManager {
         }
 
         collectWorldBoxes();
-        nativeSolver.setFrame(nativeColliderData, nativeColliderMasks, nativeWorldBoxes);
+        boolean uploadWorld = !worldShared && nativeWorldBoxes != lastUploadedWorldBoxes;
+        nativeSolver.setFrame(nativeColliderData, nativeColliderMasks,
+                uploadWorld ? nativeWorldBoxes : lastUploadedWorldBoxes, uploadWorld);
+        if (uploadWorld) {
+            lastUploadedWorldBoxes = nativeWorldBoxes;
+        }
     }
 
     /**
@@ -619,6 +746,10 @@ public final class PhysBoneManager {
      * {@code getCollisionShape} calls happen once per frame instead of once per
      * sample point. The snapshot is inflated by the longest bone plus a block
      * of margin to cover the whole pendulum swing.
+     *
+     * <p>The result is shared between all avatars in the same block region for
+     * the current game tick. In a crowd (and in the stress test) every avatar
+     * would otherwise scan and re-sample the same blocks.</p>
      */
     private void collectWorldBoxes() {
         boolean any = false;
@@ -632,16 +763,14 @@ public final class PhysBoneManager {
             }
         }
         if (!any) {
-            if (nativeWorldBoxes.length != 0) {
-                nativeWorldBoxes = new float[0];
-            }
+            nativeWorldBoxes = WorldCollisionCache.EMPTY;
+            worldShared = false;
             return;
         }
         Level level = Minecraft.getInstance().level;
         if (level == null) {
-            if (nativeWorldBoxes.length != 0) {
-                nativeWorldBoxes = new float[0];
-            }
+            nativeWorldBoxes = WorldCollisionCache.EMPTY;
+            worldShared = false;
             return;
         }
 
@@ -676,52 +805,40 @@ public final class PhysBoneManager {
             }
         }
         if (!havePoint) {
-            if (nativeWorldBoxes.length != 0) {
-                nativeWorldBoxes = new float[0];
-            }
+            nativeWorldBoxes = WorldCollisionCache.EMPTY;
             return;
         }
 
         float margin = maxLength + maxRadius + 1f;
-        BlockPos min = BlockPos.containing(minX - margin, minY - margin, minZ - margin);
-        BlockPos max = BlockPos.containing(maxX + margin, maxY + margin, maxZ + margin);
-        long volume = (long) (max.getX() - min.getX() + 1)
-                * (max.getY() - min.getY() + 1)
-                * (max.getZ() - min.getZ() + 1);
-        if (volume <= 0 || volume > 32768L) {
-            if (nativeWorldBoxes.length != 0) {
-                nativeWorldBoxes = new float[0];
-            }
+        int blockMinX = floor(minX - margin);
+        int blockMinY = floor(minY - margin);
+        int blockMinZ = floor(minZ - margin);
+        int blockMaxX = floor(maxX + margin);
+        int blockMaxY = floor(maxY + margin);
+        int blockMaxZ = floor(maxZ + margin);
+        long volume = (long) (blockMaxX - blockMinX + 1)
+                * (blockMaxY - blockMinY + 1)
+                * (blockMaxZ - blockMinZ + 1);
+        if (volume <= 0 || volume > WorldCollisionCache.MAX_VOLUME) {
+            nativeWorldBoxes = WorldCollisionCache.EMPTY;
+            worldShared = false;
             return;
         }
 
-        float[] out = worldBoxScratch;
-        int n = 0;
-        int maxFloats = 6 * 8192;
-        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
-            VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
-            if (shape.isEmpty()) {
-                continue;
-            }
-            if (n + 6 > out.length) {
-                if (out.length >= maxFloats) {
-                    break;
-                }
-                out = java.util.Arrays.copyOf(out, Math.min(out.length * 2, maxFloats));
-            }
-            AABB box = shape.bounds().move(pos);
-            out[n++] = (float) box.minX;
-            out[n++] = (float) box.minY;
-            out[n++] = (float) box.minZ;
-            out[n++] = (float) box.maxX;
-            out[n++] = (float) box.maxY;
-            out[n++] = (float) box.maxZ;
+        float[] local = WorldCollisionCache.get(level,
+                blockMinX, blockMinY, blockMinZ, blockMaxX, blockMaxY, blockMaxZ);
+        if (local == null) {
+            // Covered by the tick's shared snapshot; nothing to copy.
+            nativeWorldBoxes = WorldCollisionCache.EMPTY;
+            worldShared = true;
+        } else {
+            nativeWorldBoxes = local;
+            worldShared = false;
         }
-        worldBoxScratch = out;
-        if (nativeWorldBoxes.length != n) {
-            nativeWorldBoxes = new float[n];
-        }
-        System.arraycopy(out, 0, nativeWorldBoxes, 0, n);
+    }
+
+    private static int floor(float value) {
+        return (int) Math.floor(value);
     }
 
     private static boolean isFinite(Vector3f v) {
@@ -787,14 +904,7 @@ public final class PhysBoneManager {
         b[37] = lasterDelta;
         packMatrix(bone.worldMatrix, b, 38);
 
-        long blacklist = 0L;
-        if (!bone.colliderBlacklist.isEmpty()) {
-            for (int i = 0; i < colliders.size() && i < 64; i++) {
-                if (bone.colliderBlacklist.contains(colliders.get(i).id)) {
-                    blacklist |= 1L << i;
-                }
-            }
-        }
+        long blacklist = bone.colliderBlacklistMask;
 
         nativeSolver.solve(b, blacklist);
 
@@ -887,15 +997,17 @@ public final class PhysBoneManager {
 
         if (!colliders.isEmpty() && bone.nodeDensity >= 1f) {
             // Lua numeric for: node = 1, 2, ... while node <= nodeDensity.
+            Vector3f nodePos = scratchPivot;
             for (int node = 1; node <= (int) bone.nodeDensity; node++) {
                 float nodeLength = (bone.nodeEnd * ((bone.nodeEnd - bone.nodeStart) / bone.nodeEnd)
                         * (node / bone.nodeDensity) + bone.nodeStart) / WORLD_SCALE;
                 float len = nodeLength / 16f;
-                Vector3f nodePos = new Vector3f(base).add(new Vector3f(nodeDir).mul(len));
-                for (PhysBoneCollider collider : colliders) {
-                    if (bone.colliderBlacklist.contains(collider.id)) {
+                nodePos.set(base).add(nodeDir.x * len, nodeDir.y * len, nodeDir.z * len);
+                for (int ci = 0; ci < colliders.size(); ci++) {
+                    if (ci < 64 && (bone.colliderBlacklistMask & (1L << ci)) != 0L) {
                         continue;
                     }
+                    PhysBoneCollider collider = colliders.get(ci);
                     float radius = bone.nodeRadius / (16f * WORLD_SCALE);
                     for (int face = 0; face < 6; face++) {
                         if (!collider.faces[face]) {
@@ -1097,7 +1209,17 @@ public final class PhysBoneManager {
         if (!isVisible(bone.part)) {
             return;
         }
-        Vector3f parentPivot = new Vector3f(bone.part.customization.pivot);
+        float parentPivotX = bone.part.customization.pivot.x;
+        float parentPivotY = bone.part.customization.pivot.y;
+        float parentPivotZ = bone.part.customization.pivot.z;
+        float rotModX = bone.rotMod.x;
+        float rotModY = bone.rotMod.y;
+        float rotModZ = bone.rotMod.z;
+        float rollMod = bone.rollMod;
+
+        Matrix4f op = scratchChildOp;
+        Matrix4f tmp = scratchChildTmp;
+
         for (FiguraModelPart child : bone.part.children) {
             if (!isVisible(child)) {
                 continue;
@@ -1107,27 +1229,84 @@ public final class PhysBoneManager {
                 continue;
             }
 
-            Vector3f pivot = new Vector3f(child.customization.pivot);
-            Vector3f rot = new Vector3f(child.customization.rotation);
+            Vector3f pivot = scratchChildPivot.set(child.customization.pivot);
+            Vector3f rot = scratchChildRot.set(child.customization.rotation);
+            boolean applyRotation = !id.equals("PB_Debug_Direction")
+                    && !id.equals("PB_Debug_NodeRadius");
 
-            Matrix4f m = new Matrix4f();
-            m = left(m, new Matrix4f().translate(-pivot.x, -pivot.y, -pivot.z));
-            m = left(m, rotZYX(rot.x, rot.y, rot.z));
-            m = left(m, new Matrix4f().translate(pivot.x, pivot.y, pivot.z));
-            m = left(m, new Matrix4f().translate(-parentPivot.x, -parentPivot.y, -parentPivot.z));
+            // Constant part:
+            //   Ry(-90) * K * T(-parentPivot) * T(pivot) * R(childRot) * T(-pivot)
+            // rebuilt only when one of its inputs changes.
+            PhysBone.ChildTransform cache = bone.childTransforms.get(child);
+            if (cache == null) {
+                cache = new PhysBone.ChildTransform();
+                bone.childTransforms.put(child, cache);
+            }
+            if (!cache.valid
+                    || cache.parentPivotX != parentPivotX
+                    || cache.parentPivotY != parentPivotY
+                    || cache.parentPivotZ != parentPivotZ
+                    || cache.pivotX != pivot.x
+                    || cache.pivotY != pivot.y
+                    || cache.pivotZ != pivot.z
+                    || cache.rotX != rot.x
+                    || cache.rotY != rot.y
+                    || cache.rotZ != rot.z
+                    || cache.rotModX != rotModX
+                    || cache.rotModY != rotModY
+                    || cache.rotModZ != rotModZ
+                    || cache.rollMod != rollMod
+                    || cache.applyRotation != applyRotation) {
+                Matrix4f c = cache.constant.identity();
+                op.identity().translate(-pivot.x, -pivot.y, -pivot.z);
+                c = left(c, op, tmp);
+                op.identity().rotateZ((float) Math.toRadians(rot.z))
+                        .rotateY((float) Math.toRadians(rot.y))
+                        .rotateX((float) Math.toRadians(rot.x));
+                c = left(c, op, tmp);
+                op.identity().translate(pivot.x, pivot.y, pivot.z);
+                c = left(c, op, tmp);
+                op.identity().translate(-parentPivotX, -parentPivotY, -parentPivotZ);
+                c = left(c, op, tmp);
+                if (applyRotation) {
+                    op.identity().rotateZ((float) Math.toRadians(rotModZ));
+                    c = left(c, op, tmp);
+                    op.identity().rotateY((float) Math.toRadians(rotModY));
+                    c = left(c, op, tmp);
+                    op.identity().rotateX((float) Math.toRadians(rotModX));
+                    c = left(c, op, tmp);
+                    op.identity().rotateY((float) Math.toRadians(rollMod));
+                    c = left(c, op, tmp);
+                }
+                op.identity().rotateY((float) Math.toRadians(-90f));
+                c = left(c, op, tmp);
 
-            if (!id.equals("PB_Debug_Direction") && !id.equals("PB_Debug_NodeRadius")) {
-                m = left(m, rotZYX(0, 0, bone.rotMod.z));
-                m = left(m, rotZYX(0, bone.rotMod.y, 0));
-                m = left(m, rotZYX(bone.rotMod.x, 0, 0));
-                m = left(m, rotZYX(0, bone.rollMod, 0));
+                cache.parentPivotX = parentPivotX;
+                cache.parentPivotY = parentPivotY;
+                cache.parentPivotZ = parentPivotZ;
+                cache.pivotX = pivot.x;
+                cache.pivotY = pivot.y;
+                cache.pivotZ = pivot.z;
+                cache.rotX = rot.x;
+                cache.rotY = rot.y;
+                cache.rotZ = rot.z;
+                cache.rotModX = rotModX;
+                cache.rotModY = rotModY;
+                cache.rotModZ = rotModZ;
+                cache.rollMod = rollMod;
+                cache.applyRotation = applyRotation;
+                cache.valid = true;
             }
 
-            m = left(m, rotZYX(0, -90, 0));
-            m = left(m, rotZYX(pitch, 0, yaw));
-            m = left(m, new Matrix4f().translate(parentPivot.x, parentPivot.y, parentPivot.z));
+            // Per-frame: T(parentPivot) * Rz(yaw) * Rx(pitch) * constant
+            op.identity().rotateZ((float) Math.toRadians(yaw))
+                    .rotateX((float) Math.toRadians(pitch));
+            op.mul(cache.constant, tmp);
+            scratchChildMatrix.identity()
+                    .translate(parentPivotX, parentPivotY, parentPivotZ)
+                    .mul(tmp);
 
-            child.customization.setMatrix(m);
+            child.customization.setMatrix(scratchChildMatrix);
         }
     }
 
@@ -1135,15 +1314,10 @@ public final class PhysBoneManager {
     //  helpers
     // ------------------------------------------------------------------
 
-    private static Matrix4f left(Matrix4f current, Matrix4f op) {
-        return op.mul(current);
-    }
-
-    private static Matrix4f rotZYX(float xDeg, float yDeg, float zDeg) {
-        float x = (float) Math.toRadians(xDeg);
-        float y = (float) Math.toRadians(yDeg);
-        float z = (float) Math.toRadians(zDeg);
-        return new Matrix4f().rotateZ(z).rotateY(y).rotateX(x);
+    /** @return {@code op * current} written back into {@code current}. */
+    private static Matrix4f left(Matrix4f current, Matrix4f op, Matrix4f tmp) {
+        op.mul(current, tmp);
+        return current.set(tmp);
     }
 
     private static Vector3f rotateAroundAxis(Vector3f vec, Vector3f axis, float degrees) {

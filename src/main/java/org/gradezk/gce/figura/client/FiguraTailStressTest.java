@@ -143,13 +143,23 @@ public final class FiguraTailStressTest {
         double timeTicks = mc.level.getGameTime() + partialTick;
 
         // Physics first: time only the update work, not the draw calls.
+        // Reuse one matrix so the benchmark does not measure its own allocations.
+        Matrix4f avatarToWorld = new Matrix4f();
         long start = System.nanoTime();
         for (Instance instance : INSTANCES) {
             float yaw = Mth.wrapDegrees(instance.phase + (float) timeTicks * instance.spinPerTick);
-            Matrix4f modelToWorld = new Matrix4f()
+            // Same chain as the render pass below, so simulated and drawn
+            // tails use one transform instead of two hand-matched copies.
+            avatarToWorld.identity()
                     .translate((float) instance.x, (float) instance.y, (float) instance.z)
-                    .rotateY((float) Math.toRadians(180.0 - yaw));
-            instance.avatar.update(timeTicks, EMPTY_VANILLA, modelToWorld);
+                    .rotateY((float) Math.toRadians(180.0 - yaw))
+                    .scale(-1f, -1f, 1f)
+                    .scale(0.9375f)
+                    .translate(0f, -1.501f, 0f)
+                    .translate(0f, 1.5f, 0f)
+                    .rotateZ((float) Math.PI)
+                    .scale(1f / 16f);
+            instance.avatar.update(timeTicks, EMPTY_VANILLA, avatarToWorld);
         }
         lastUpdateMillis = (System.nanoTime() - start) / 1_000_000.0;
 
@@ -164,6 +174,7 @@ public final class FiguraTailStressTest {
             // Match the vanilla living-entity transform so FiguraAvatar.render's
             // own compensation lands the model in the same space as a player.
             pose.scale(-1f, -1f, 1f);
+            pose.scale(0.9375f, 0.9375f, 0.9375f);
             pose.translate(0f, -1.501f, 0f);
             instance.avatar.render(pose, buffers, LightTexture.FULL_BRIGHT,
                     OverlayTexture.NO_OVERLAY, 1.0f, EMPTY_VANILLA);

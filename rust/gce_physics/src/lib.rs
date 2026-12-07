@@ -13,7 +13,7 @@
 #![allow(non_snake_case)]
 
 use jni::objects::{JClass, JFloatArray, JIntArray};
-use jni::sys::jlong;
+use jni::sys::{jboolean, jlong};
 use jni::JNIEnv;
 
 const WORLD_SCALE: f32 = 1.0666667;
@@ -57,6 +57,106 @@ const IO_LEN: usize = 64;
 const FACE_COUNT: usize = 6;
 const FACE_STRIDE: usize = 15; // pos3 + 3 normals * 3 + size3
 
+// World boxes shared by every avatar for a game tick (see
+// `NativePhysicsSolver.setSharedWorld`). Filled once per tick on the thread
+// that runs physics.
+thread_local! {
+    static SHARED_WORLD: std::cell::RefCell<Option<std::rc::Rc<WorldData>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn shared_world() -> Option<std::rc::Rc<WorldData>> {
+    SHARED_WORLD.with(|s| s.borrow().clone())
+}
+
+/// Uniform-grid index over world boxes. One shared snapshot can contain
+/// thousands of boxes; without this every bone would test all of them.
+struct Grid {
+    min: [f32; 3],
+    dims: [i32; 3],
+    cells: Vec<Vec<u32>>,
+}
+
+struct WorldData {
+    boxes: Vec<[f32; 6]>,
+    grid: Option<Grid>,
+}
+
+impl WorldData {
+    fn plain(boxes: Vec<[f32; 6]>) -> Self {
+        WorldData { boxes, grid: None }
+    }
+
+    fn indexed(boxes: Vec<[f32; 6]>) -> Self {
+        let grid = build_grid(&boxes);
+        WorldData { boxes, grid }
+    }
+}
+
+impl Default for WorldData {
+    fn default() -> Self {
+        WorldData::plain(Vec::new())
+    }
+}
+
+const GRID_CELL: f32 = 2.0;
+const GRID_MAX_CELLS: i64 = 1_000_000;
+
+fn build_grid(boxes: &[[f32; 6]]) -> Option<Grid> {
+    if boxes.is_empty() {
+        return None;
+    }
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for b in boxes {
+        for i in 0..3 {
+            if b[i] < min[i] {
+                min[i] = b[i];
+            }
+            if b[i + 3] > max[i] {
+                max[i] = b[i + 3];
+            }
+        }
+    }
+    let dims = [
+        (((max[0] - min[0]) / GRID_CELL).floor() as i32) + 1,
+        (((max[1] - min[1]) / GRID_CELL).floor() as i32) + 1,
+        (((max[2] - min[2]) / GRID_CELL).floor() as i32) + 1,
+    ];
+    let total = dims[0] as i64 * dims[1] as i64 * dims[2] as i64;
+    if total <= 0 || total > GRID_MAX_CELLS {
+        return None;
+    }
+    let mut cells = vec![Vec::new(); total as usize];
+    for (i, b) in boxes.iter().enumerate() {
+        let x0 = cell_index(b[0], min[0], dims[0]);
+        let y0 = cell_index(b[1], min[1], dims[1]);
+        let z0 = cell_index(b[2], min[2], dims[2]);
+        let x1 = cell_index(b[3], min[0], dims[0]);
+        let y1 = cell_index(b[4], min[1], dims[1]);
+        let z1 = cell_index(b[5], min[2], dims[2]);
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let idx = (z * dims[0] * dims[1] + y * dims[0] + x) as usize;
+                    cells[idx].push(i as u32);
+                }
+            }
+        }
+    }
+    Some(Grid {
+        min,
+        dims,
+        cells,
+    })
+}
+
+#[inline]
+fn cell_index(v: f32, min: f32, dim: i32) -> i32 {
+    let i = ((v - min) / GRID_CELL).floor() as i32;
+    i.clamp(0, dim - 1)
+}
+
 struct Collider {
     faces: u8,
     pos: [[f32; 3]; FACE_COUNT],
@@ -67,7 +167,18 @@ struct Collider {
 #[derive(Default)]
 struct State {
     colliders: Vec<Collider>,
-    world: Vec<[f32; 6]>,
+    world: WorldData,
+    // Reused transfer buffers. `setFrame` is called once per avatar per frame,
+    // so allocating fresh vectors there produced thousands of allocations per
+    // frame in crowded scenes.
+    collider_floats: Vec<f32>,
+    mask_ints: Vec<i32>,
+    world_floats: Vec<f32>,
+    /**
+     * World-box indices that overlap the current bone's sweep volume. Filled
+     * once per bone, then reused by every sample point along the bone.
+     */
+    candidates: Vec<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -143,11 +254,12 @@ fn equilibrium_world_dir(m: &[f32], eq: [f32; 3]) -> [f32; 3] {
 // ---------------------------------------------------------------------------
 //  collision helpers (ports of worldPush / resolveWorldCollision)
 // ---------------------------------------------------------------------------
-fn world_push(world: &[[f32; 6]], p: [f32; 3], radius: f32) -> Option<[f32; 3]> {
+fn world_push(world: &[[f32; 6]], candidates: &[u32], p: [f32; 3], radius: f32) -> Option<[f32; 3]> {
     let mut best: Option<[f32; 3]> = None;
     let mut best_len = f32::INFINITY;
 
-    for box_ in world {
+    for &idx in candidates {
+        let box_ = &world[idx as usize];
         let x0 = box_[0] - radius;
         let y0 = box_[1] - radius;
         let z0 = box_[2] - radius;
@@ -191,12 +303,13 @@ fn world_push(world: &[[f32; 6]], p: [f32; 3], radius: f32) -> Option<[f32; 3]> 
 }
 
 fn resolve_world_collision(
-    world: &[[f32; 6]],
+    world: &WorldData,
+    candidates: &mut Vec<u32>,
     base: [f32; 3],
     end: [f32; 3],
     radius: f32,
 ) -> [f32; 3] {
-    if radius <= 0.0 || world.is_empty() {
+    if radius <= 0.0 || world.boxes.is_empty() {
         return end;
     }
     let delta = [end[0] - base[0], end[1] - base[1], end[2] - base[2]];
@@ -204,6 +317,58 @@ fn resolve_world_collision(
     if distance < 1.0e-5 {
         return end;
     }
+
+    // Broadphase: the bone only samples points between `base` and `end`, so a
+    // box that does not overlap that segment (inflated by the probe radius)
+    // can never contain one. Pre-filtering once per bone keeps the per-sample
+    // loop tiny even when the shared world snapshot covers a larger area.
+    let rx = radius;
+    let sx0 = base[0].min(end[0]);
+    let sy0 = base[1].min(end[1]);
+    let sz0 = base[2].min(end[2]);
+    let sx1 = base[0].max(end[0]);
+    let sy1 = base[1].max(end[1]);
+    let sz1 = base[2].max(end[2]);
+    candidates.clear();
+
+    let overlaps = |b: &[f32; 6]| {
+        !(b[3] + rx < sx0 || b[0] - rx > sx1
+            || b[4] + rx < sy0 || b[1] - rx > sy1
+            || b[5] + rx < sz0 || b[2] - rx > sz1)
+    };
+
+    if let Some(grid) = &world.grid {
+        // Visit only the grid cells overlapped by the bone's sweep volume.
+        let gx0 = cell_index(sx0 - rx, grid.min[0], grid.dims[0]);
+        let gy0 = cell_index(sy0 - rx, grid.min[1], grid.dims[1]);
+        let gz0 = cell_index(sz0 - rx, grid.min[2], grid.dims[2]);
+        let gx1 = cell_index(sx1 + rx, grid.min[0], grid.dims[0]);
+        let gy1 = cell_index(sy1 + rx, grid.min[1], grid.dims[1]);
+        let gz1 = cell_index(sz1 + rx, grid.min[2], grid.dims[2]);
+        for z in gz0..=gz1 {
+            for y in gy0..=gy1 {
+                for x in gx0..=gx1 {
+                    let idx = (z * grid.dims[0] * grid.dims[1] + y * grid.dims[0] + x) as usize;
+                    for &bi in &grid.cells[idx] {
+                        let b = &world.boxes[bi as usize];
+                        if overlaps(b) {
+                            candidates.push(bi);
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for (i, b) in world.boxes.iter().enumerate() {
+            if overlaps(b) {
+                candidates.push(i as u32);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return end;
+    }
+
     let direction = [delta[0] / distance, delta[1] / distance, delta[2] / distance];
     let steps = 6.max((distance / 0.03).ceil() as i32);
     for i in 1..=steps {
@@ -213,7 +378,7 @@ fn resolve_world_collision(
             base[1] + direction[1] * t,
             base[2] + direction[2] * t,
         ];
-        let Some(push) = world_push(world, point, radius) else {
+        let Some(push) = world_push(&world.boxes, candidates, point, radius) else {
             continue;
         };
         let corrected = [point[0] + push[0], point[1] + push[1], point[2] + push[2]];
@@ -238,7 +403,13 @@ fn resolve_world_collision(
 // ---------------------------------------------------------------------------
 //  bone solve
 // ---------------------------------------------------------------------------
-fn solve_bone(state: &State, input: &[f32], blacklist: u64) -> [f32; IO_LEN] {
+fn solve_bone(
+    colliders: &[Collider],
+    world: &WorldData,
+    candidates: &mut Vec<u32>,
+    input: &[f32],
+    blacklist: u64,
+) -> [f32; IO_LEN] {
     let mut out = [0f32; IO_LEN];
     out[..IO_LEN].copy_from_slice(input);
 
@@ -327,7 +498,7 @@ fn solve_bone(state: &State, input: &[f32], blacklist: u64) -> [f32; IO_LEN] {
     let node_end = input[O_NODEEND];
     let node_radius = input[O_NODERAD] / (16.0 * WORLD_SCALE);
 
-    if !state.colliders.is_empty() && node_density >= 1.0 {
+    if !colliders.is_empty() && node_density >= 1.0 {
         let node_count = node_density as i32;
         for node in 1..=node_count {
             let node_length = (node_end * ((node_end - node_start) / node_end)
@@ -341,7 +512,7 @@ fn solve_bone(state: &State, input: &[f32], blacklist: u64) -> [f32; IO_LEN] {
                 base[2] + node_dir[2] * len,
             ];
 
-            for (ci, collider) in state.colliders.iter().enumerate() {
+            for (ci, collider) in colliders.iter().enumerate() {
                 if ci < 64 && (blacklist & (1u64 << ci)) != 0 {
                     continue;
                 }
@@ -440,7 +611,7 @@ fn solve_bone(state: &State, input: &[f32], blacklist: u64) -> [f32; IO_LEN] {
     }
 
     if input[O_WORLDCOL] != 0.0 && input[O_COLRAD] > 0.0 {
-        let corrected = resolve_world_collision(&state.world, base, pos, input[O_COLRAD]);
+        let corrected = resolve_world_collision(world, candidates, base, pos, input[O_COLRAD]);
         let diff = [
             corrected[0] - pos[0],
             corrected[1] - pos[1],
@@ -538,6 +709,7 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
     colliders: JFloatArray,
     masks: JIntArray,
     world: JFloatArray,
+    upload_world: jboolean,
 ) {
     if handle == 0 {
         return;
@@ -547,16 +719,28 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
     let collider_floats = env.get_array_length(&colliders).unwrap_or(0) as usize;
     let mask_len = env.get_array_length(&masks).unwrap_or(0) as usize;
 
-    let mut cdata = vec![0f32; collider_floats];
-    if collider_floats > 0 && env.get_float_array_region(&colliders, 0, &mut cdata).is_err() {
+    state.collider_floats.resize(collider_floats, 0.0);
+    if collider_floats > 0
+        && env
+            .get_float_array_region(&colliders, 0, &mut state.collider_floats)
+            .is_err()
+    {
         return;
     }
-    let mut mdata = vec![0i32; mask_len];
-    if mask_len > 0 && env.get_int_array_region(&masks, 0, &mut mdata).is_err() {
+    state.mask_ints.resize(mask_len, 0);
+    if mask_len > 0
+        && env
+            .get_int_array_region(&masks, 0, &mut state.mask_ints)
+            .is_err()
+    {
         return;
     }
 
-    let mut parsed = Vec::with_capacity(mask_len);
+    let cdata: &[f32] = &state.collider_floats;
+    let mdata: &[i32] = &state.mask_ints;
+    state.colliders.clear();
+    let extra = mdata.len().saturating_sub(state.colliders.capacity());
+    state.colliders.reserve(extra);
     for (ci, mask) in mdata.iter().enumerate() {
         let off = ci * FACE_COUNT * FACE_STRIDE;
         if off + FACE_COUNT * FACE_STRIDE > cdata.len() {
@@ -576,10 +760,58 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
             collider.nrm[face][2] = [cdata[f + 9], cdata[f + 10], cdata[f + 11]];
             collider.size[face] = [cdata[f + 12], cdata[f + 13], cdata[f + 14]];
         }
-        parsed.push(collider);
+        state.colliders.push(collider);
     }
-    state.colliders = parsed;
 
+    // A per-avatar upload always wins over the shared snapshot (it is used by
+    // avatars that moved outside the shared bounds).
+    if upload_world != 0 {
+        let world_floats = env.get_array_length(&world).unwrap_or(0) as usize;
+        state.world_floats.resize(world_floats, 0.0);
+        if world_floats > 0
+            && env
+                .get_float_array_region(&world, 0, &mut state.world_floats)
+                .is_err()
+        {
+            return;
+        }
+        let wdata: &[f32] = &state.world_floats;
+        let mut boxes = Vec::with_capacity(wdata.len() / 6);
+        let mut i = 0;
+        while i + 6 <= wdata.len() {
+            boxes.push([
+                wdata[i],
+                wdata[i + 1],
+                wdata[i + 2],
+                wdata[i + 3],
+                wdata[i + 4],
+                wdata[i + 5],
+            ]);
+            i += 6;
+        }
+        state.world = WorldData::plain(boxes);
+        return;
+    }
+
+    // Shared snapshot active: drop any per-avatar world data this state still
+    // holds. With hundreds of avatars those vectors were tens of megabytes each
+    // and caused memory pressure at high tail counts.
+    if shared_world().is_some() {
+        if !state.world.boxes.is_empty() {
+            state.world = WorldData::default();
+        }
+        if !state.world_floats.is_empty() {
+            state.world_floats = Vec::new();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_nativeSetSharedWorld(
+    env: JNIEnv,
+    _class: JClass,
+    world: JFloatArray,
+) {
     let world_floats = env.get_array_length(&world).unwrap_or(0) as usize;
     let mut wdata = vec![0f32; world_floats];
     if world_floats > 0 && env.get_float_array_region(&world, 0, &mut wdata).is_err() {
@@ -598,7 +830,16 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
         ]);
         i += 6;
     }
-    state.world = boxes;
+    let boxes = std::rc::Rc::new(WorldData::indexed(boxes));
+    SHARED_WORLD.with(|s| *s.borrow_mut() = Some(boxes));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_nativeClearSharedWorld(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    SHARED_WORLD.with(|s| *s.borrow_mut() = None);
 }
 
 #[no_mangle]
@@ -612,7 +853,7 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
     if handle == 0 {
         return;
     }
-    let state = unsafe { &*(handle as *mut State) };
+    let state = unsafe { &mut *(handle as *mut State) };
 
     let len = env.get_array_length(&io).unwrap_or(0) as usize;
     if len < IO_LEN {
@@ -623,7 +864,93 @@ pub extern "system" fn Java_org_gradezk_gce_figura_physics_NativePhysicsSolver_n
         return;
     }
 
-    let out = solve_bone(state, &input, blacklist as u64);
+    let out = if !state.world.boxes.is_empty() {
+        solve_bone(
+            &state.colliders,
+            &state.world,
+            &mut state.candidates,
+            &input,
+            blacklist as u64,
+        )
+    } else if let Some(shared) = shared_world() {
+        solve_bone(
+            &state.colliders,
+            shared.as_ref(),
+            &mut state.candidates,
+            &input,
+            blacklist as u64,
+        )
+    } else {
+        solve_bone(
+            &state.colliders,
+            &state.world,
+            &mut state.candidates,
+            &input,
+            blacklist as u64,
+        )
+    };
     let _ = env.set_float_array_region(&io, 0, &out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic xorshift so the tests are reproducible.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn f(&mut self) -> f32 {
+            (self.next() >> 40) as f32 / (1u64 << 24) as f32
+        }
+
+        fn range(&mut self, lo: f32, hi: f32) -> f32 {
+            lo + (hi - lo) * self.f()
+        }
+    }
+
+    /// The candidate pre-filter (with and without the spatial grid) must never
+    /// remove a box that the brute-force path would have hit.
+    #[test]
+    fn broadphase_matches_bruteforce() {
+        let mut rng = Rng(0x9E3779B97F4A7C15);
+        for _ in 0..500 {
+            let box_count = 1 + (rng.next() % 48) as usize;
+            let mut raw = Vec::with_capacity(box_count);
+            for _ in 0..box_count {
+                let x = rng.range(-12.0, 12.0);
+                let y = rng.range(-12.0, 12.0);
+                let z = rng.range(-12.0, 12.0);
+                let w = rng.range(0.05, 1.5);
+                let h = rng.range(0.05, 1.5);
+                let d = rng.range(0.05, 1.5);
+                raw.push([x, y, z, x + w, y + h, z + d]);
+            }
+            let plain = WorldData::plain(raw.clone());
+            let indexed = WorldData::indexed(raw);
+            let base = [rng.range(-12.0, 12.0), rng.range(-12.0, 12.0), rng.range(-12.0, 12.0)];
+            let end = [rng.range(-12.0, 12.0), rng.range(-12.0, 12.0), rng.range(-12.0, 12.0)];
+            let radius = rng.range(0.01, 0.5);
+
+            let mut all: Vec<u32> = (0..plain.boxes.len() as u32).collect();
+            let expected = resolve_world_collision(&plain, &mut all, base, end, radius);
+
+            let mut filtered = Vec::new();
+            let actual = resolve_world_collision(&indexed, &mut filtered, base, end, radius);
+
+            assert_eq!(
+                expected.map(f32::to_bits),
+                actual.map(f32::to_bits),
+                "grid broadphase changed the result"
+            );
+        }
+    }
 }
 

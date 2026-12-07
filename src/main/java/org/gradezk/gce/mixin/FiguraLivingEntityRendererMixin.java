@@ -1,6 +1,7 @@
 package org.gradezk.gce.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -63,7 +64,27 @@ public abstract class FiguraLivingEntityRendererMixin {
         VanillaModelData vanilla = new VanillaModelData();
         vanilla.update(model);
 
-        avatar.update(player, vanilla, player.tickCount + partialTick, partialTick);
+        // Build the exact matrix FiguraAvatar.render will use for this model:
+        // the renderer's live pose (camera-relative, with every vanilla
+        // transform already baked in) converted to world space, followed by the
+        // same compensation the renderer applies on top of it. Physics geometry
+        // is in avatar-model units, so this is the only transform it needs.
+        // GUI previews reuse this renderer with a non-world pose, so only the
+        // level pass supplies it (null = build a world transform from the entity).
+        org.joml.Matrix4f avatarToWorld = null;
+        if (org.gradezk.gce.figura.client.FiguraRenderState.isRenderingLevel()) {
+            net.minecraft.world.phys.Vec3 camera =
+                    Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+            avatarToWorld = new org.joml.Matrix4f()
+                    .translation((float) camera.x, (float) camera.y, (float) camera.z)
+                    .mul(poseStack.last().pose())
+                    .translate(0f, 1.5f, 0f)
+                    .rotateZ((float) Math.PI)
+                    .scale(1f / 16f);
+        }
+
+        avatar.update(player, vanilla, player.tickCount + partialTick, partialTick,
+                avatarToWorld);
 
         if (!preview && avatar.hideVanilla() && model instanceof PlayerModel<?> playerModel) {
             gce$visibilityStack().push(new Object[]{playerModel, readVisibility(playerModel)});

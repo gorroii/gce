@@ -144,29 +144,45 @@ public final class FiguraPlayerModel {
     //  update / render
     // ------------------------------------------------------------------
 
+    /**
+     * @param avatarToWorld the exact matrix used to render this player's avatar
+     *                      model (avatar units -> world), including the vanilla
+     *                      entity transform and {@code FiguraAvatar.render}'s
+     *                      compensation. Physics uses it directly so bones and
+     *                      colliders can never drift from the rendered model.
+     *                      Pass {@code null} outside the level pass (GUI player
+     *                      previews), and a world-space transform is built
+     *                      instead.
+     */
     public void update(AbstractClientPlayer player, VanillaModelData vanilla, double timeTicks,
-                       float partialTick) {
+                       float partialTick, Matrix4f avatarToWorld) {
         IEditor editor = player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
         List<FiguraAvatar> hair = getHairLayers(editor.getHair());
 
-        Matrix4f modelToWorld = new Matrix4f();
-        Vec3 pos = player.getPosition(partialTick);
-        float bodyYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
-        modelToWorld.translate((float) pos.x, (float) pos.y, (float) pos.z);
-        modelToWorld.rotateY((float) Math.toRadians(180.0 - bodyYaw));
-        modelToWorld.scale(player.getScale());
+        if (avatarToWorld == null) {
+            // GUI previews reuse LivingEntityRenderer with a non-world pose.
+            // Keep simulation in world space so the in-world debug view and
+            // collisions stay sane while the inventory is open.
+            Vec3 pos = player.getPosition(partialTick);
+            float bodyYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
+            avatarToWorld = new Matrix4f()
+                    .translate((float) pos.x, (float) pos.y, (float) pos.z)
+                    .rotateY((float) Math.toRadians(180.0 - bodyYaw))
+                    .scale(0.9375f * player.getScale())
+                    .scale(1f / 16f);
+        }
 
         if (base != null) {
-            base.update(timeTicks, vanilla, modelToWorld);
+            base.update(timeTicks, vanilla, avatarToWorld);
         }
         for (FiguraAvatar layer : getDefaultLayers()) {
-            layer.update(timeTicks, vanilla, modelToWorld);
+            layer.update(timeTicks, vanilla, avatarToWorld);
         }
         for (FiguraAvatar overlay : manualOverlays) {
-            overlay.update(timeTicks, vanilla, modelToWorld);
+            overlay.update(timeTicks, vanilla, avatarToWorld);
         }
         for (FiguraAvatar layer : hair) {
-            layer.update(timeTicks, vanilla, modelToWorld);
+            layer.update(timeTicks, vanilla, avatarToWorld);
         }
     }
 

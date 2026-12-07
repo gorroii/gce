@@ -68,10 +68,15 @@ public final class NativePhysicsSolver implements AutoCloseable {
      *                   {@code pos(3), normal0(3), normal1(3), normal2(3), size(3)}
      * @param faceMasks  one bit mask per collider (bit 0 = face N, ...)
      * @param worldBoxes axis-aligned world block boxes, six floats each
+     * @param uploadWorld when {@code false}, {@code worldBoxes} is ignored and
+     *                    the solver keeps the boxes from the last upload. Block
+     *                    shapes only change on a game tick, so this avoids
+     *                    re-copying an identical snapshot every render frame.
      */
-    public void setFrame(float[] colliders, int[] faceMasks, float[] worldBoxes) {
+    public void setFrame(float[] colliders, int[] faceMasks, float[] worldBoxes,
+                         boolean uploadWorld) {
         if (handle != 0L) {
-            nativeSetFrame(handle, colliders, faceMasks, worldBoxes);
+            nativeSetFrame(handle, colliders, faceMasks, worldBoxes, uploadWorld);
         }
     }
 
@@ -79,6 +84,24 @@ public final class NativePhysicsSolver implements AutoCloseable {
     public void solve(float[] io, long blacklistMask) {
         if (handle != 0L) {
             nativeSolve(handle, io, blacklistMask);
+        }
+    }
+
+    /**
+     * Installs one world-box snapshot that every native solver uses until it is
+     * replaced. Called once per tick instead of copying the same (potentially
+     * huge) box list into every avatar's state.
+     */
+    public static void setSharedWorld(float[] worldBoxes) {
+        if (AVAILABLE) {
+            nativeSetSharedWorld(worldBoxes);
+        }
+    }
+
+    /** Drops the shared world; solvers fall back to their per-avatar boxes. */
+    public static void clearSharedWorld() {
+        if (AVAILABLE) {
+            nativeClearSharedWorld();
         }
     }
 
@@ -191,7 +214,12 @@ public final class NativePhysicsSolver implements AutoCloseable {
     private static native void nativeDestroy(long handle);
 
     private static native void nativeSetFrame(long handle, float[] colliders,
-                                              int[] faceMasks, float[] worldBoxes);
+                                              int[] faceMasks, float[] worldBoxes,
+                                              boolean uploadWorld);
+
+    private static native void nativeSetSharedWorld(float[] worldBoxes);
+
+    private static native void nativeClearSharedWorld();
 
     private static native void nativeSolve(long handle, float[] io, long blacklistMask);
 }

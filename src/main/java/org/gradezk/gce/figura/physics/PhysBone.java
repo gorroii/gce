@@ -5,6 +5,8 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Set;
 
 /** Runtime state of one physbone. Mirrors PhysboneAPI 2.3's defaults. */
@@ -37,6 +39,31 @@ public final class PhysBone {
     public float collisionRadius = 0.1f;
 
     public final Set<String> colliderBlacklist = new HashSet<>();
+    /**
+     * Bit {@code i} is set when {@code colliders[i].id} is in
+     * {@link #colliderBlacklist}. Precomputed once at scan time because the
+     * collider list never changes at runtime.
+     */
+    public long colliderBlacklistMask = 0L;
+
+    /**
+     * Cached constant part of each child's matrix in {@code applyChildren}.
+     * Only the solved pitch/yaw change per frame; everything else is rebuilt
+     * only when a pivot/rotation actually changes (usually never, sometimes
+     * via animation). This removes ~16 trig calls per child per frame.
+     */
+    public final Map<FiguraModelPart, ChildTransform> childTransforms =
+            new IdentityHashMap<>();
+
+    public static final class ChildTransform {
+        public final Matrix4f constant = new Matrix4f();
+        public float parentPivotX, parentPivotY, parentPivotZ;
+        public float pivotX, pivotY, pivotZ;
+        public float rotX, rotY, rotZ;
+        public float rotModX, rotModY, rotModZ, rollMod;
+        public boolean applyRotation;
+        public boolean valid;
+    }
 
     public final Vector3f pos = new Vector3f();
     public final Vector3f velocity = new Vector3f();
