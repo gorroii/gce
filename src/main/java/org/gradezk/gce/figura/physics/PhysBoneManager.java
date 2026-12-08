@@ -74,6 +74,16 @@ public final class PhysBoneManager {
     private final Vector3f scratchNegAxisZ = new Vector3f();
     private final Vector3f scratchChildPivot = new Vector3f();
     private final Vector3f scratchChildRot = new Vector3f();
+    private final Vector3f scratchOrientation = new Vector3f();
+    private final Matrix4f scratchOrientationMatrix = new Matrix4f();
+    private final Quaternionf scratchOrientationQuat = new Quaternionf();
+
+    /** Transform the bone state was last projected with. */
+    private final Matrix4f lastTransform = new Matrix4f();
+    private boolean hasTransform;
+
+    /** A frame is never integrated by more than this many ticks. */
+    private static final double MAX_STEP_TICKS = 2.0;
 
     /** True when this manager is simulated by the native (Rust) solver. */
     public boolean isNativeActive() {
@@ -498,33 +508,61 @@ public final class PhysBoneManager {
         update(root, vanilla, timeTicks, new Matrix4f().scale(1f / 16f));
     }
 
+    public void update(FiguraModelPart root, VanillaModelData vanilla, double timeTicks,
+                       Matrix4f avatarToWorld) {
+        update(root, vanilla, timeTicks, avatarToWorld, true);
+    }
+
     /**
      * @param avatarToWorld transform from avatar-model units to world space,
      *                      exactly as the avatar is rendered (already includes
      *                      the 1/16 model scale and every render compensation).
+     * @param physicsTime   monotonic physics clock in ticks. Unlike the entity
+     *                      tick count it keeps advancing while a menu pauses the
+     *                      game, so bones settle in inventory/editor previews.
+     * @param advance       false when this avatar was already advanced earlier
+     *                      in the same render frame. Physics then only
+     *                      re-projects the current bone state onto
+     *                      {@code avatarToWorld}; it does not integrate again.
      */
-    public void update(FiguraModelPart root, VanillaModelData vanilla, double timeTicks,
-                       Matrix4f avatarToWorld) {
+    public void update(FiguraModelPart root, VanillaModelData vanilla, double physicsTime,
+                       Matrix4f avatarToWorld, boolean advance) {
         if (bones.isEmpty() && colliders.isEmpty()) {
             lastStepNanos = 0L;
             return;
         }
+        if (avatarToWorld == null) {
+            avatarToWorld = scratchRootTransform.identity().scale(1f / 16f);
+        }
+        // A second render of the same avatar in this frame (inventory/editor
+        // preview) must not step the simulation again.
+        if (!advance) {
+            syncPose(root, vanilla, avatarToWorld);
+            return;
+        }
+
         lastStepNanos = 0L;
         long stepStart = System.nanoTime();
 
         // The Lua driver computes deltaTime = time - lastDelta and returns when
         // it is zero (e.g. when the entity is rendered twice in one frame).
         if (Double.isNaN(lastDelta)) {
-            lastDelta = timeTicks;
+            lastDelta = physicsTime;
+            syncPose(root, vanilla, avatarToWorld);
             return;
         }
-        double dt = timeTicks - lastDelta;
+        double dt = physicsTime - lastDelta;
         if (!Double.isFinite(dt) || dt < 0) {
-            lastDelta = timeTicks;
+            lastDelta = physicsTime;
             lastestDeltaTime = lasterDeltaTime = lastDeltaTime = 1.0;
+            syncPose(root, vanilla, avatarToWorld);
             return;
+        }
+        if (dt > MAX_STEP_TICKS) {
+            dt = MAX_STEP_TICKS;
         }
         if (dt == 0) {
+            syncPose(root, vanilla, avatarToWorld);
             return;
         }
 
@@ -566,14 +604,37 @@ public final class PhysBoneManager {
         // Figura renders parts parent-first: a physBone's midRender overwrites
         // its children's matrices *before* those children are rendered. So a
         // child physBone sees the parent's transform from the same frame.
-        updateTree(root, rootTransform, vanilla, lastest, laster);
+        updateTree(root, rootTransform, vanilla, lastest, laster, true);
+        lastTransform.set(avatarToWorld);
+        hasTransform = true;
 
         // POST_RENDER shift in PhysboneAPI.
         lastestDeltaTime = lasterDeltaTime;
         lasterDeltaTime = lastDeltaTime;
         lastDeltaTime = dt;
-        lastDelta = timeTicks;
+        lastDelta = physicsTime;
         lastStepNanos = System.nanoTime() - stepStart;
+    }
+
+    /**
+     * Re-projects the current bone state onto {@code avatarToWorld} without
+     * integrating. Called for extra draws of the same avatar in one frame
+     * (inventory/editor previews) and while the game is paused, when the same
+     * simulation is shown through a different pose.
+     */
+    public void syncPose(FiguraModelPart root, VanillaModelData vanilla, Matrix4f avatarToWorld) {
+        if (bones.isEmpty() && colliders.isEmpty()) {
+            return;
+        }
+        if (avatarToWorld == null) {
+            return;
+        }
+        if (hasTransform && lastTransform.equals(avatarToWorld, 1.0e-5f)) {
+            return;
+        }
+        updateTree(root, avatarToWorld, vanilla, 0f, 0f, false);
+        lastTransform.set(avatarToWorld);
+        hasTransform = true;
     }
 
     /**
@@ -581,7 +642,8 @@ public final class PhysBoneManager {
      * same parent-before-child order as Figura's render traversal.
      */
     private void updateTree(FiguraModelPart part, Matrix4f parentWorld,
-                            VanillaModelData vanilla, float lastest, float laster) {
+                            VanillaModelData vanilla, float lastest, float laster,
+                            boolean simulate) {
         if (!part.physicsRelevant) {
             return;
         }
@@ -595,13 +657,17 @@ public final class PhysBoneManager {
                     .add(part.customization.offsetPivot);
             bone.worldMatrix.set(part.worldMatrix);
             part.worldMatrix.transformPosition(pivot.x, pivot.y, pivot.z, bone.worldBase);
-            simulate(bone, lastest, laster);
+            if (simulate) {
+                simulate(bone, lastest, laster);
+            } else {
+                applyOrientation(bone);
+            }
         }
 
         part.resetVanillaTransforms();
 
         for (FiguraModelPart child : part.children) {
-            updateTree(child, part.worldMatrix, vanilla, lastest, laster);
+            updateTree(child, part.worldMatrix, vanilla, lastest, laster, simulate);
         }
     }
 
@@ -1082,23 +1148,42 @@ public final class PhysBoneManager {
             }
         }
 
-        // Convert the world-space pendulum direction back into the bone's local
-        // space and derive the pitch/yaw used by the render matrix.
-        Vector3f relative = new Vector3f(bone.pos).sub(base);
-        new Matrix4f(worldMat).invert().transformDirection(relative).normalize();
-        relative.set(
-                relative.x * bone.vecMod.z,
-                relative.y * bone.vecMod.y,
-                relative.z * bone.vecMod.x);
+        applyOrientation(bone);
+    }
+
+    /**
+     * Converts the bone's current world-space tip back into its render matrix
+     * and re-applies the child transforms. Used by the solver after a step and
+     * by {@link #syncPose} for extra draws that must not integrate again.
+     */
+    private void applyOrientation(PhysBone bone) {
+        if (!bone.initialized) {
+            return;
+        }
+        // World direction from pivot to tip -> bone-local direction.
+        Vector3f relative = scratchOrientation.set(bone.pos).sub(bone.worldBase);
+        if (relative.lengthSquared() >= 1.0e-8f) {
+            scratchOrientationMatrix.set(bone.worldMatrix).invert();
+            scratchOrientationMatrix.transformDirection(relative);
+        }
         if (relative.lengthSquared() < 1.0e-8f) {
             relative.set(0, -1, 0);
         } else {
             relative.normalize();
+            relative.set(
+                    relative.x * bone.vecMod.z,
+                    relative.y * bone.vecMod.y,
+                    relative.z * bone.vecMod.x);
+            if (relative.lengthSquared() < 1.0e-8f) {
+                relative.set(0, -1, 0);
+            } else {
+                relative.normalize();
+            }
         }
-        relative = rotateAroundAxis(relative, new Vector3f(-1, 0, 0), 90f);
+        scratchOrientationQuat.fromAxisAngleDeg(-1f, 0f, 0f, 90f);
+        scratchOrientationQuat.transform(relative);
         float pitch = (float) Math.toDegrees(Math.asin(clamp(-relative.y, -1f, 1f)));
         float yaw = (float) Math.toDegrees(Math.atan2(relative.x, relative.z));
-
         applyChildren(bone, pitch, yaw);
     }
 

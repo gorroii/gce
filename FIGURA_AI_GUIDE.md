@@ -47,6 +47,14 @@ keep the renderer and physics stable.
    has only a depth texture. `FiguraRenderOptions` clips quads geometrically in
    avatar space before submission; reuse it instead of adding a custom shader
    or an offscreen framebuffer.
+8. **Advance an avatar once per render frame.** The level pass and GUI previews
+   (inventory, editor, tattoo rows) draw the same `FiguraAvatar`. Only the
+   first context of a `FiguraRenderState.frame()` may tick animations/physics;
+   later contexts re-project the pose through `PhysBoneManager.syncPose` so the
+   simulation is not integrated twice with a different transform. Physics uses
+   a wall-clock tick (`System.nanoTime`) instead of the paused game tick, and
+   GUI previews anchor at the local player's position so the editor's throwaway
+   `RemotePlayer` cannot move the simulation to 0,0,0.
 
 ## File map
 

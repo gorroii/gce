@@ -3,6 +3,7 @@ package org.gradezk.gce.figura.client;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.gradezk.gce.gcemod;
 
@@ -18,6 +19,7 @@ import org.gradezk.gce.gcemod;
 public final class FiguraRenderState {
 
     private static boolean renderingLevel;
+    private static long frame;
 
     private FiguraRenderState() {
     }
@@ -25,6 +27,20 @@ public final class FiguraRenderState {
     /** True between {@code AFTER_SKY} and {@code AFTER_LEVEL} of the current frame. */
     public static boolean isRenderingLevel() {
         return renderingLevel;
+    }
+
+    /**
+     * Monotonic id of the frame being rendered. Physics must advance at most
+     * once per frame no matter how many times the same avatar is drawn (world
+     * pass + inventory/editor previews), so callers compare this value.
+     */
+    public static long frame() {
+        return frame;
+    }
+
+    @SubscribeEvent
+    public static void onFrame(RenderFrameEvent.Pre event) {
+        frame++;
     }
 
     @SubscribeEvent

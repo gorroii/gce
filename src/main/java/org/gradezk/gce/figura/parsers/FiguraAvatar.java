@@ -98,17 +98,33 @@ public final class FiguraAvatar {
 
     public void update(double timeTicks, VanillaModelData vanilla,
                        org.joml.Matrix4f modelToWorld) {
-        double dt = Double.isNaN(lastTick) ? 0 : timeTicks - lastTick;
-        if (dt < 0) {
-            dt = 0;
+        update(timeTicks, vanilla, modelToWorld, timeTicks, true);
+    }
+
+    /**
+     * @param physicsTime monotonic physics clock in ticks. Unlike
+     *                    {@code timeTicks} it does not stop while a menu pauses
+     *                    the game, so bones keep settling in inventory/editor
+     *                    previews.
+     * @param advance     false when this avatar was already advanced earlier in
+     *                    the same render frame; physics then only re-projects
+     *                    the existing pose onto {@code modelToWorld}.
+     */
+    public void update(double timeTicks, VanillaModelData vanilla,
+                       org.joml.Matrix4f modelToWorld, double physicsTime, boolean advance) {
+        if (advance) {
+            double dt = Double.isNaN(lastTick) ? 0 : timeTicks - lastTick;
+            if (dt < 0) {
+                dt = 0;
+            }
+            lastTick = timeTicks;
+            updateTicks++;
+            if (!animations.isEmpty()) {
+                // Blockbench/Figura animation times are in seconds.
+                animationPlayer.tick(dt / 20.0);
+            }
         }
-        lastTick = timeTicks;
-        updateTicks++;
-        if (!animations.isEmpty()) {
-            // Blockbench/Figura animation times are in seconds.
-            animationPlayer.tick(dt / 20.0);
-        }
-        physics.update(root, vanilla, timeTicks, modelToWorld);
+        physics.update(root, vanilla, physicsTime, modelToWorld, advance);
     }
 
     // ------------------------------------------------------------------

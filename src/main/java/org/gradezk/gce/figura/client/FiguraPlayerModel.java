@@ -53,6 +53,8 @@ public final class FiguraPlayerModel {
     private final Map<Integer, Long> hairCacheTime = new ConcurrentHashMap<>();
     private final Map<String, ExtraLayer> extraLayers = new LinkedHashMap<>();
     private List<ExtraLayer> currentExtraLayers = List.of();
+    /** Last render frame that advanced animations/physics for this player. */
+    private long lastUpdateFrame = Long.MIN_VALUE;
 
     public FiguraPlayerModel(FiguraAvatar base) {
         this.base = base;
@@ -162,6 +164,15 @@ public final class FiguraPlayerModel {
     // ------------------------------------------------------------------
 
     /**
+     * Updates the whole layer stack for one render context.
+     *
+     * <p>An avatar can be drawn several times in one frame: once by the level
+     * pass and again by an inventory or editor preview. Advancing animations
+     * and physics each time would integrate the simulation twice with different
+     * transforms. Only the first context of a frame advances; later contexts
+     * re-project the existing bone state onto their own pose so the preview
+     * still follows gravity and collisions.</p>
+     *
      * @param avatarToWorld the exact matrix used to render this player's avatar
      *                      model (avatar units -> world), including the vanilla
      *                      entity transform and {@code FiguraAvatar.render}'s
@@ -176,30 +187,45 @@ public final class FiguraPlayerModel {
         IEditor editor = player.getData(ClothesDataComponents.PLAYER_EDITOR.get());
         List<FiguraAvatar> hair = getHairLayers(editor.getHair());
 
+        long frame = FiguraRenderState.frame();
+        boolean advance = frame != lastUpdateFrame;
+        if (advance) {
+            lastUpdateFrame = frame;
+        }
+        // Wall clock instead of the paused game tick: physics keeps settling in
+        // menus, and resumes without a jump when the game unpauses.
+        double physicsTime = System.nanoTime() / 50_000_000.0;
+
         if (avatarToWorld == null) {
             // GUI previews reuse LivingEntityRenderer with a non-world pose.
-            // Keep simulation in world space so the in-world debug view and
-            // collisions stay sane while the inventory is open.
-            Vec3 pos = player.getPosition(partialTick);
+            // The editor also renders a throwaway RemotePlayer, so anchor the
+            // simulation to the real local player instead of that entity's
+            // position (often 0,0,0 inside terrain). Keep the preview's own
+            // yaw so the tail still hangs relative to the displayed body.
+            AbstractClientPlayer anchor = Minecraft.getInstance().player;
+            if (anchor == null || !anchor.getUUID().equals(player.getUUID())) {
+                anchor = player;
+            }
+            Vec3 pos = anchor.getPosition(partialTick);
             float bodyYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
             avatarToWorld = new Matrix4f()
                     .translate((float) pos.x, (float) pos.y, (float) pos.z)
                     .rotateY((float) Math.toRadians(180.0 - bodyYaw))
-                    .scale(0.9375f * player.getScale())
+                    .scale(0.9375f * anchor.getScale())
                     .scale(1f / 16f);
         }
 
         if (base != null) {
-            base.update(timeTicks, vanilla, avatarToWorld);
+            base.update(timeTicks, vanilla, avatarToWorld, physicsTime, advance);
         }
         for (FiguraAvatar layer : getDefaultLayers()) {
-            layer.update(timeTicks, vanilla, avatarToWorld);
+            layer.update(timeTicks, vanilla, avatarToWorld, physicsTime, advance);
         }
         for (FiguraAvatar overlay : manualOverlays) {
-            overlay.update(timeTicks, vanilla, avatarToWorld);
+            overlay.update(timeTicks, vanilla, avatarToWorld, physicsTime, advance);
         }
         for (FiguraAvatar layer : hair) {
-            layer.update(timeTicks, vanilla, avatarToWorld);
+            layer.update(timeTicks, vanilla, avatarToWorld, physicsTime, advance);
         }
         currentExtraLayers = refreshExtraLayers(player, editor);
         for (ExtraLayer extra : currentExtraLayers) {
@@ -214,7 +240,7 @@ public final class FiguraPlayerModel {
                         extra.appliedBoobRotation = rotation;
                     }
                 }
-                extra.avatar.update(timeTicks, vanilla, avatarToWorld);
+                extra.avatar.update(timeTicks, vanilla, avatarToWorld, physicsTime, advance);
             }
         }
     }
