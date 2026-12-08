@@ -356,29 +356,37 @@ public final class FiguraModelLoader {
             return data;
         }
 
+        // Blockbench allows unrelated textures to share a name (its default
+        // name is literally "texture"). Figura rejects such models, but GCE has
+        // to render them: keying sets only by name makes every face sample the
+        // last image with that name, which shows up as wrong UVs and transparent
+        // holes. Give colliding primaries a unique set key.
+        String[] baseNames = new String[model.textures.length];
+        char[] textureTypes = new char[model.textures.length];
+        Map<String, Integer> primaryCounts = new HashMap<>();
+        for (int i = 0; i < model.textures.length; i++) {
+            TextureName name = textureName(model.textures, i);
+            if (name == null) {
+                continue;
+            }
+            baseNames[i] = name.base();
+            textureTypes[i] = name.type();
+            if (name.type() == 'd') {
+                primaryCounts.merge(name.base(), 1, Integer::sum);
+            }
+        }
+
+        Map<String, Integer> lastSetByBase = new HashMap<>();
         for (int i = 0; i < model.textures.length; i++) {
             BlockbenchModel.Texture texture = model.textures[i];
             if (texture == null) {
                 continue;
             }
 
-            String rawName = texture.name == null ? "texture" + i : texture.name;
-            if (rawName.toLowerCase(Locale.ROOT).endsWith(".png")) {
-                rawName = rawName.substring(0, rawName.length() - 4);
-            }
-
-            char type = 'd';
-            String baseName = rawName;
-            if (rawName.endsWith("_e")) {
-                type = 'e';
-                baseName = rawName.substring(0, rawName.length() - 2);
-            } else if (rawName.endsWith("_n")) {
-                type = 'n';
-                baseName = rawName.substring(0, rawName.length() - 2);
-            } else if (rawName.endsWith("_s")) {
-                type = 's';
-                baseName = rawName.substring(0, rawName.length() - 2);
-            }
+            char type = textureTypes[i];
+            String baseName = baseNames[i];
+            boolean duplicatePrimary = type == 'd'
+                    && primaryCounts.getOrDefault(baseName, 0) > 1;
 
             byte[] bytes = loadTextureBytes(texture, folder, resourcePath, loader);
             NativeImage image = NativeImage.read(bytes);
@@ -392,16 +400,37 @@ public final class FiguraModelLoader {
             FiguraTexture figuraTexture = new FiguraTexture(baseName, location, width, height,
                     semiTransparent);
 
-            FiguraTextureSet set = null;
-            for (FiguraTextureSet candidate : data.sets) {
-                if (candidate.getBaseName().equals(baseName)) {
-                    set = candidate;
-                    break;
+            String setKey;
+            FiguraTextureSet set;
+            if (duplicatePrimary) {
+                setKey = baseName + "#" + i;
+                set = findSet(data, setKey);
+                if (set == null) {
+                    set = new FiguraTextureSet(setKey);
+                    data.sets.add(set);
                 }
-            }
-            if (set == null) {
-                set = new FiguraTextureSet(baseName);
-                data.sets.add(set);
+            } else if (type == 'd') {
+                setKey = baseName;
+                set = findSet(data, setKey);
+                if (set == null) {
+                    set = new FiguraTextureSet(setKey);
+                    data.sets.add(set);
+                }
+            } else {
+                // Emissive/normal/specular maps belong to the primary texture
+                // with the same base name (the newest one if names collide).
+                Integer index = lastSetByBase.get(baseName);
+                set = index == null ? null : data.sets.get(index);
+                if (set == null) {
+                    setKey = baseName;
+                    set = findSet(data, setKey);
+                    if (set == null) {
+                        set = new FiguraTextureSet(setKey);
+                        data.sets.add(set);
+                    }
+                } else {
+                    setKey = set.getBaseName();
+                }
             }
             switch (type) {
                 case 'e' -> set.setEmissive(figuraTexture);
@@ -410,8 +439,10 @@ public final class FiguraModelLoader {
                 default -> set.setPrimary(figuraTexture);
             }
 
-            data.idToBase.put(i, baseName);
-            data.baseToSetIndex.put(baseName, data.sets.indexOf(set));
+            int setIndex = data.sets.indexOf(set);
+            lastSetByBase.put(baseName, setIndex);
+            data.idToBase.put(i, setKey);
+            data.baseToSetIndex.put(setKey, setIndex);
 
             float[] fixed;
             if (texture.width != null && texture.uv_width != null && texture.uv_width != 0
@@ -423,6 +454,46 @@ public final class FiguraModelLoader {
             data.fixedSize.put(i, fixed);
         }
         return data;
+    }
+
+    private static FiguraTextureSet findSet(TextureData data, String baseName) {
+        for (FiguraTextureSet candidate : data.sets) {
+            if (candidate.getBaseName().equals(baseName)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private record TextureName(char type, String base) {
+    }
+
+    /**
+     * Splits a Blockbench texture entry into its Figura texture type
+     * ({@code d}/{@code e}/{@code n}/{@code s}) and base name.
+     */
+    private static TextureName textureName(BlockbenchModel.Texture[] textures, int index) {
+        BlockbenchModel.Texture texture = textures[index];
+        if (texture == null) {
+            return null;
+        }
+        String rawName = texture.name == null ? "texture" + index : texture.name;
+        if (rawName.toLowerCase(Locale.ROOT).endsWith(".png")) {
+            rawName = rawName.substring(0, rawName.length() - 4);
+        }
+        char type = 'd';
+        String baseName = rawName;
+        if (rawName.endsWith("_e")) {
+            type = 'e';
+            baseName = rawName.substring(0, rawName.length() - 2);
+        } else if (rawName.endsWith("_n")) {
+            type = 'n';
+            baseName = rawName.substring(0, rawName.length() - 2);
+        } else if (rawName.endsWith("_s")) {
+            type = 's';
+            baseName = rawName.substring(0, rawName.length() - 2);
+        }
+        return new TextureName(type, baseName);
     }
 
     private static byte[] loadTextureBytes(BlockbenchModel.Texture texture, Path folder,
