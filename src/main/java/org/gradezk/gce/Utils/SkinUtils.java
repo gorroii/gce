@@ -44,6 +44,10 @@ public class SkinUtils {
     private static volatile ResourceLocation editorPreviewSkin;
     private static volatile boolean editorPreviewDirty = true;
 
+    // Non-player actors (villagers, NPCs) that carry a composed appearance.
+    // Keyed by entity UUID and rebuilt when the sheet instance changes.
+    private static final Map<UUID, NpcSkin> npcSkins = new ConcurrentHashMap<>();
+
     // Set while a non-player skin is being rendered (tattoo torso previews).
     private static final ThreadLocal<ResourceLocation> activePreviewSkin = new ThreadLocal<>();
 
@@ -284,6 +288,69 @@ public class SkinUtils {
         return outputLoc;
     }
 
+    /**
+     * Builds (or returns) a composed skin for a non-player actor from an
+     * {@link IEditor} sheet. Unlike {@link #getOrCreateEditorPreviewSkin}, the
+     * result is cached per entity UUID, so every villager or NPC keeps its own
+     * face while sharing one compositor with the player pipeline.
+     *
+     * <p>Clothing is never applied: actors use the body, eyes and hair only.
+     * Call again with a different {@code editor} instance to rebuild.</p>
+     */
+    @Nullable
+    public static ResourceLocation getOrCreateNpcSkin(UUID uuid, IEditor editor) {
+        if (uuid == null || editor == null) {
+            return null;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getTextureManager() == null) {
+            return null;
+        }
+
+        NpcSkin cached = npcSkins.get(uuid);
+        if (cached != null && cached.editor() == editor
+                && mc.getTextureManager().getTexture(cached.location(), null) != null) {
+            return cached.location();
+        }
+
+        NativeImage skin = composeSkin(mc, null, editor, null, false);
+        if (skin == null) {
+            return GceTextures.skin(editor.getGender());
+        }
+
+        ResourceLocation outputLoc = getNpcSkinLocation(uuid);
+        if (cached != null) {
+            safeRelease(mc.getTextureManager(), cached.location());
+        }
+        registerTexture(mc, outputLoc, skin);
+        npcSkins.put(uuid, new NpcSkin(editor, outputLoc));
+        return outputLoc;
+    }
+
+    /** Releases the cached actor skin for one entity. */
+    public static void invalidateNpcSkin(UUID uuid) {
+        NpcSkin removed = npcSkins.remove(uuid);
+        if (removed == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getTextureManager() != null) {
+            safeRelease(mc.getTextureManager(), removed.location());
+        }
+    }
+
+    /** Releases every cached actor skin (level unload / resource reload). */
+    public static void clearNpcSkins() {
+        for (UUID uuid : new ArrayList<>(npcSkins.keySet())) {
+            invalidateNpcSkin(uuid);
+        }
+    }
+
+    private static ResourceLocation getNpcSkinLocation(UUID uuid) {
+        return ResourceLocation.fromNamespaceAndPath(
+                gcemod.MODID, "dynamic/npc_skin_" + uuid.toString().replace("-", ""));
+    }
+
     /** Sets a one-off skin override for the next entity render. */
     public static void pushPreviewSkin(@Nullable ResourceLocation skin) {
         if (skin == null) {
@@ -522,5 +589,9 @@ public class SkinUtils {
             tm.release(loc);
             registeredTextures.remove(loc);
         }
+    }
+
+    /** Cached actor skin plus the exact sheet instance it was composed from. */
+    private record NpcSkin(IEditor editor, ResourceLocation location) {
     }
 }

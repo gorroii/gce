@@ -42,7 +42,7 @@ public final class FiguraPlayerModel {
 
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("gce-figura");
     /** Female body layer; its texture is recoloured to the current skin tone. */
-    private static final String BOOBS_MODEL = "assets/gce/figura/body/boobs.bbmodel";
+    public static final String BOOBS_MODEL = "assets/gce/figura/body/boobs.bbmodel";
     /** Id of the built-in layer that reacts to the interactive body tuning. */
     private static final String BOOBS_LAYER_ID = "gce:boobs";
 
